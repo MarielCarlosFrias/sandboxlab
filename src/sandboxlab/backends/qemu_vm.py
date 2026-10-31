@@ -112,6 +112,9 @@ def build_qemu_command(
         "-append", "console=ttyS0 quiet rdinit=/init",
         "-m", f"{memory_mb}",
         "-smp", f"{cpus}",
+        # -cpu host on KVM: without it QEMU emulates a generic CPU model and
+        # the boot is measurably slower (boot_ms target < 1.5 s, §8.1.2).
+        "-cpu", "host",
         "-snapshot",
         "-device", vsock_device,
         "-display", "none",
@@ -335,6 +338,11 @@ class QemuVmBackend:
                 "boot_ms": boot_ms,
             }
             ctx = _ctx_for(workdir)
+            # D42: what the host launched (qemu argv) belongs in the report.
+            if getattr(self, "_launched_command", None):
+                ctx.extra["command"] = list(self._launched_command)
+            if getattr(self, "_image_dir", ""):
+                ctx.extra["image_dir"] = self._image_dir
             # The agent computes the fs diff INSIDE the VM (§8.1.3): pass it
             # as an override so the builder doesn't try to diff host dirs.
             ctx.extra["fs_diff_override"] = FileDiff(
@@ -366,6 +374,10 @@ class QemuVmBackend:
             req, _ctx_for(workdir), _profile_placeholder(), caps, img, cid,
             input_disk, console_log,
         )
+        # D42: the replay block records what the HOST launched (the guest
+        # command itself lives inside the VM and is not reproducible here).
+        self._launched_command = list(cmd)
+        self._image_dir = str(img)
         t0 = time.monotonic()
         proc = subprocess.Popen(
             cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,

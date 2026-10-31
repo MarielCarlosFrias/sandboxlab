@@ -335,3 +335,21 @@ mesma janela) e o fixture autouse do conftest (isolamento do data dir).
 **Lição de depuração (reaproveitável):** em testes off-screen do Qt, sinais
 *queued* NUNCA são entregues — fechar uma janela com worker threads exige
 parar timers e threads explicitamente no teardown, não confiar no `quit()`.
+
+
+---
+
+## Validação REAL da microVM na máquina do utilizador (2026-10-31)
+
+Primeira execução de verdade com KVM: **nível 0 confirmado, kernel próprio,
+relatório completo**. Achados e correções desta ronda:
+
+| # | Achado | Correção |
+| --- | --- | --- |
+| 1 | 6 ERROS: fixture `_isolate_store` não existia (o conftest chama-se `_isolate_run_store`) | nome corrigido em `test_escape_vm.py` |
+| 2 | `/tmp/work` não existia no guest: a imagem 6.12.114 foi construída 43 s ANTES do fix do mkdir no agente | `build_local_image` agora reconstrói quando `agent.c`/`init.c` são mais recentes que o initrd instalado |
+| 3 | `replay.command` vazio no backend VM | `qemu_vm` regista o argv do qemu lançado (o comando do guest vive dentro da VM) |
+| 4 | arranque medido 4755 ms (meta §8.1.2: < 1500 ms) | `-cpu host` adicionado (sem ele o QEMU emula CPU genérica). Medir de novo: o kernel do host (~13 MB) é a outra metade do custo — a imagem oficial mínima deve cumprir a meta |
+| 5 | prender -cpu host | porta -magnético..."
+
+**Lição:** validar em ambiente real vale mais que 100 testes off-screen — os bugs 2-4 só apareceram com QEMU a sério.

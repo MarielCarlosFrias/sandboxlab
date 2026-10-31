@@ -383,6 +383,19 @@ def build_local_image(
     dest = dest_base / version
     dest.mkdir(parents=True, exist_ok=True)
 
+    # Staleness: an image built from an OLDER agent/init silently lacks
+    # the newest guest fixes (real case: /tmp/work was not created).
+    # Rebuild whenever the sources are newer than the installed initrd.
+    installed_initrd = dest / "initrd.img"
+    if installed_initrd.is_file():
+        newest_src = max(
+            (src_dir / "agent.c").stat().st_mtime,
+            (src_dir / "init.c").stat().st_mtime,
+        )
+        if newest_src <= installed_initrd.stat().st_mtime:
+            return dest  # up to date
+        # else: fall through and rebuild the stale image
+
     tmp = Path(os.environ.get("SANDBOXLAB_VM_STAGE", "/tmp")) / (
         f"sandboxlab-vm-build-{os.getpid()}"
     )

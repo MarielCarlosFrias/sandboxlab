@@ -19,7 +19,7 @@ ATTEMPTS = Path(__file__).parent.parent / "escape_attempts"
 
 pytestmark = [
     pytest.mark.needs_vm,
-    pytest.mark.usefixtures("_isolate_store"),
+    pytest.mark.usefixtures("_isolate_run_store"),
 ]
 
 
