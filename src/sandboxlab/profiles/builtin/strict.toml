@@ -1,0 +1,9 @@
+name = "strict"
+description = "Perfil por omissão: sem rede, isolamento forte, timeout curto."
+min_isolation_level = 1
+network = "none"
+timeout_s = 30
+max_processes = 128
+max_output_bytes = 1000000
+fs_writable_paths = []
+monitor_syscalls = false

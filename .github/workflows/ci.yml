@@ -1,0 +1,95 @@
+# CI do SandboxLab (spec §8.2): ubuntu-latest + windows-latest.
+# No Ubuntu corre a suite COMPLETA (bwrap funciona nos runners);
+# no Windows corre a suite sem os testes needs_bwrap.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar bwrap e strace
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap strace
+      - name: Instalar o projeto com extras
+        run: pip install -e ".[dev,gui,api,mcp]"
+      - name: Ruff (erros F)
+        run: ruff check src --select F
+      - name: Suite completa
+        run: pytest -q --tb=short -rf
+
+  windows:
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar o projeto com extras
+        run: pip install -e ".[dev,gui,api,mcp]"
+      - name: Ruff (erros F)
+        run: ruff check src --select F
+      - name: Suite sem needs_bwrap
+        run: pytest -m "not needs_bwrap" -q --tb=short -rf
+
+  # Executáveis de distribution (spec §8.2): o PyInstaller não cruza
+  # plataformas, por isso o .exe é construído no próprio runner do Windows.
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar o projeto e o PyInstaller
+        run: pip install -e ".[dev,gui,api,mcp]" pyinstaller
+      - name: Build do CLI
+        run: pyinstaller sandboxlab.spec --noconfirm
+      - name: Build da GUI
+        run: pyinstaller sandboxlab-gui.spec --noconfirm
+      - name: Testar o binário do CLI
+        run: |
+          ./dist/sandboxlab --help
+          ./dist/sandboxlab probe --json
+      - name: Testar o binário da GUI (sem ecrã)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: timeout 20 ./dist/sandboxlab-gui || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sandboxlab-linux
+          path: |
+            dist/sandboxlab
+            dist/sandboxlab-gui
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar o projeto e o PyInstaller
+        run: pip install -e ".[dev,gui,api,mcp]" pyinstaller
+      - name: Build do executável
+        run: pyinstaller sandboxlab.spec --noconfirm
+      - name: Build da GUI
+        run: pyinstaller sandboxlab-gui.spec --noconfirm
+      - name: Testar o executável
+        run: .\dist\sandboxlab.exe --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sandboxlab-windows
+          path: |
+            dist/sandboxlab.exe
+            dist/sandboxlab-gui.exe

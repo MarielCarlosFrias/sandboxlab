@@ -1,0 +1,9 @@
+name = "lenient"
+description = "Rede permitida, para testes que precisam de internet. Gera aviso."
+min_isolation_level = 1
+network = "allow"
+timeout_s = 120
+max_processes = 256
+max_output_bytes = 1000000
+fs_writable_paths = []
+monitor_syscalls = false

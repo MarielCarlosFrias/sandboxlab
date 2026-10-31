@@ -1,0 +1,282 @@
+"""GUI unit tests (spec §15) — run offscreen, no display needed.
+
+The worker/thread logic is tested by calling the worker's run() directly
+(direct signal connections fire synchronously), so no event loop is needed.
+"""
+
+import pytest
+
+pytest.importorskip("PySide6", reason="PySide6 não instalado (extra [gui])")
+
+import os  # noqa: E402
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from sandboxlab.core.models import (  # noqa: E402
+    Capabilities,
+    FileEntry,
+    Report,
+    ReportIsolation,
+    ReportRequest,
+    RiskLevel,
+    RiskReport,
+    RunRequest,
+)
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    app = QApplication.instance() or QApplication([])
+    yield app
+
+
+@pytest.fixture
+def window(qapp, monkeypatch):
+    """MainWindow without the background probe thread."""
+    from sandboxlab.gui.main_window import MainWindow
+
+    monkeypatch.setattr(MainWindow, "_start_probe", lambda self, refresh: None)
+    w = MainWindow()
+    yield w
+    # Off-screen tests have no event loop, so queued quit()s never run:
+    # stop timers + worker threads HERE, deterministically, then close.
+    for timer in (getattr(w, "_timer", None), getattr(w, "_log_timer", None)):
+        if timer is not None:
+            timer.stop()
+    for thread in (w._run_thread, w._probe_thread):
+        if thread is None:
+            continue
+        if thread.isRunning():
+            thread.quit()
+            thread.wait(5000)
+    w.close()
+
+
+def _report() -> Report:
+    rep = Report(
+        run_id="gui123",
+        started_at="2026-01-01T00:00:00+00:00",
+        request=ReportRequest(binary="/x/prog.py", args=[], profile="strict"),
+        isolation=ReportIsolation(level=1, backend="bwrap"),
+        risk=RiskReport(level=RiskLevel.LOW, reasons=["sem sinais hostis"]),
+    )
+    rep.result.exit_code = 0
+    rep.files.created = [FileEntry(path="f.txt", size_bytes=10, sha256="a" * 64)]
+    rep.output.stdout = "olá do sandbox"
+    rep.output.stderr = "erro do sandbox"
+    rep.resources.peak_memory_mb = 12.5
+    return rep
+
+
+def test_window_has_four_tabs(window):
+    tabs = window.centralWidget()
+    names = [tabs.tabText(i) for i in range(tabs.count())]
+    assert names == ["Executar", "Resultado", "Histórico", "Sistema"]
+
+
+def test_profiles_loaded_into_combo(window):
+    items = [
+        window.profile_combo.itemText(i)
+        for i in range(window.profile_combo.count())
+    ]
+    assert "strict" in items and "vm-paranoico" in items
+
+
+def test_probe_updates_adaptive_limits(window):
+    caps = Capabilities(
+        platform="linux", bwrap=True, bwrap_works=True, cgroups_v2=True,
+        seccomp=True, ram_total_mb=8000, ram_available_mb=4000, cpu_count=4,
+    )
+    window._on_probe(caps)
+    assert window.memory_slider.maximum() == 6000        # 75% da RAM
+    assert window.memory_slider.value() == 1000          # 25% do disponível
+    assert "nível de isolamento" in window.level_label.text().lower()
+
+
+def test_worker_emits_report(qapp, monkeypatch):
+    from sandboxlab.gui.worker import RunWorker
+
+    rep = _report()
+    import sandboxlab.core.engine as engine
+
+    monkeypatch.setattr(engine, "run", lambda req, **kw: rep)
+    worker = RunWorker(RunRequest(binary="/x/prog.py"))
+    results = []
+    worker.finished_report.connect(lambda r: results.append(r))
+    worker.run()
+    assert results and results[0].run_id == "gui123"
+
+
+def test_worker_emits_failure_with_exit_code(qapp, monkeypatch):
+    from sandboxlab.core.errors import IsolationUnavailableError
+    from sandboxlab.gui.worker import RunWorker
+
+    import sandboxlab.core.engine as engine
+
+    def boom(req, **kw):
+        raise IsolationUnavailableError("sem isolamento")
+
+    monkeypatch.setattr(engine, "run", boom)
+    worker = RunWorker(RunRequest(binary="/x/prog.py"))
+    failures = []
+    worker.failed.connect(lambda msg, code: failures.append((msg, code)))
+    worker.run()
+    assert failures and failures[0][1] == 3
+
+
+def test_show_report_populates_result_tab(window):
+    window._show_report(_report())
+    assert "gui123" in window.summary_label.text()
+    assert window.files_tree.topLevelItemCount() >= 1
+    assert "olá do sandbox" in window.stdout_text.toPlainText()
+    assert "erro do sandbox" in window.stderr_text.toPlainText()
+    assert "Recursos" in window.resources_label.text()
+
+
+def test_run_tab_has_the_fields_a_developer_needs(window):
+    """Args, entry point, input files and the cancel button (§15)."""
+    assert window.args_edit is not None
+    assert window.entrypoint_edit is not None
+    assert window.inputs_list is not None
+    assert window.cancel_button is not None
+    assert window.cancel_button.isEnabled() is False
+
+
+def _capture_requests(monkeypatch) -> list:
+    """Capture the kwargs the GUI puts into the RunRequest."""
+    import sandboxlab.core.models as models
+
+    captured: list = []
+    real = models.RunRequest
+
+    def spy(**kwargs):
+        captured.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(models, "RunRequest", spy)
+    return captured
+
+
+def stop_run_thread(window) -> None:
+    """Stop a run thread deterministically (off-screen: no event loop).
+
+    Between two runs in the same window test, the first QThread would
+    otherwise stay alive with no reference to it — a leak that surfaces as
+    "QThread: Destroyed while thread is still running".
+    """
+    thread = getattr(window, "_run_thread", None)
+    if thread is None:
+        return
+    for timer in (getattr(window, "_timer", None),
+                  getattr(window, "_log_timer", None)):
+        if timer is not None:
+            timer.stop()
+    if thread.isRunning():
+        thread.quit()
+        thread.wait(5000)
+
+
+def test_gui_builds_a_valid_request_from_the_form(window, monkeypatch):
+    """The form must produce a VALID RunRequest (regression: timeout 0).
+
+    The timeout spinbox uses 0 = "the profile decides" → the request
+    must carry None, not 0 (the model refuses 0).
+    """
+    import sandboxlab.core.models as models
+
+    captured = _capture_requests(monkeypatch)
+
+    class _Dummy:
+        def connect(self, *args, **kwargs):
+            pass
+
+    class FakeWorker:
+        def __init__(self, request, run_id=None):
+            self.finished_report = _Dummy()
+            self.failed = _Dummy()
+
+        def moveToThread(self, thread):
+            pass
+
+        def run(self):
+            pass
+
+    monkeypatch.setattr("sandboxlab.gui.main_window.RunWorker", FakeWorker)
+    window.binary_edit.setText("/x/prog.py")
+    window.timeout_spin.setValue(0)
+    window._start_run()
+    assert captured[0]["timeout_s"] is None   # 0 = the profile decides
+    assert captured[0]["monitor_syscalls"] is False
+    assert captured[0]["share_display"] is False
+    # NOTE: the spy builds a REAL RunRequest, so an invalid value (0)
+    # would already have raised here.
+
+    # An explicit value is always honoured.
+    window.run_button.setEnabled(True)   # a run is "in flight"
+    window.timeout_spin.setValue(42)
+    # A second run must never orphan the previous worker thread (in a real
+    # window _start_run is only reachable after the first run finished).
+    stop_run_thread(window)
+    window._start_run()
+    assert captured[1]["timeout_s"] == 42
+
+
+def test_gui_monitor_and_display_flags_reach_the_request(window, monkeypatch):
+    captured = _capture_requests(monkeypatch)
+
+    class _Dummy:
+        def connect(self, *args, **kwargs):
+            pass
+
+    class FakeWorker:
+        def __init__(self, request, run_id=None):
+            self.finished_report = _Dummy()
+            self.failed = _Dummy()
+
+        def moveToThread(self, thread):
+            pass
+
+        def run(self):
+            pass
+
+    monkeypatch.setattr("sandboxlab.gui.main_window.RunWorker", FakeWorker)
+    window.binary_edit.setText("/x/prog.py")
+    window.monitor_check.setChecked(True)
+    window.display_check.setChecked(True)
+    window._start_run()
+    assert captured[0]["monitor_syscalls"] is True
+    assert captured[0]["share_display"] is True
+
+
+def test_cancel_button_sets_the_cancel_event(window):
+    import threading
+
+    window._cancel = threading.Event()
+    window._cancel_run()
+    assert window._cancel.is_set()
+
+
+def test_history_tab_lists_saved_runs(window, tmp_path, monkeypatch):
+    from sandboxlab.report import store
+
+    monkeypatch.setattr(store, "runs_dir", lambda: tmp_path / "runs")
+    from sandboxlab.core.models import Report as R
+    from datetime import datetime, timezone
+
+    rep = R(
+        run_id="hist1",
+        started_at=datetime.now(timezone.utc).isoformat(),
+        request=ReportRequest(binary="/x/p", args=[], profile="strict"),
+        isolation=ReportIsolation(level=1, backend="bwrap"),
+    )
+    store.save_report(rep)
+    window._refresh_history()
+    assert window.history_table.rowCount() == 1
+    assert window.history_table.item(0, 0).text() == "hist1"
+
+
+def test_light_mode_uses_brief_detail(window):
+    window.light_check.setChecked(True)
+    assert window.light_mode is True

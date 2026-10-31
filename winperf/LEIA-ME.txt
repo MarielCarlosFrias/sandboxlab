@@ -1,0 +1,105 @@
+﻿WINPERF 1.0.0 - GUIA RAPIDO
+===========================
+
+O QUE E
+-------
+Ferramenta em PowerShell (sem instalacao, sem dependencias) que mede o que
+esta a deixar o Windows lento e aplica correcoes reversiveis: processos que
+consomem CPU/disco, Defender, Windows Search, SysMain, telemetria, arranque,
+tarefas agendadas e disco.
+
+REQUISITOS
+----------
+- Windows 8.1, 10 ou 11. Nao funciona em WinPE / pen de reparacao: falta
+  PowerShell completo, CimCmdlets e Defender.
+- PowerShell 5.1 (ja incluido no Windows).
+- Permissoes de administrador para alterar servicos/registo (o Executar.bat
+  pede automaticamente).
+
+COMO USAR
+---------
+1) Menu (recomendado)
+   Duplo clique em Executar.bat.
+   Opcoes: 1 Diagnostico, 2 Otimizar, 3 Vigia, 4 Processos, 5 Restaurar,
+   6 Auditoria, 7 Desativar Defender.
+
+2) Linha de comandos
+   powershell -ExecutionPolicy Bypass -File .\WinPerf.ps1 -Modo Diagnostico
+   powershell -ExecutionPolicy Bypass -File .\WinPerf.ps1 -Modo Otimizar -Simular
+   powershell -ExecutionPolicy Bypass -File .\WinPerf.ps1 -Modo Otimizar -Auto
+   powershell -ExecutionPolicy Bypass -File .\WinPerf.ps1 -Modo Processos -Origem
+   powershell -ExecutionPolicy Bypass -File .\WinPerf.ps1 -Modo Restaurar -Tudo
+
+3) Ficheiro unico (para levar so um ficheiro para outro PC)
+   WinPerf-Standalone.ps1 tem tudo incluido. Usa:
+   powershell -ExecutionPolicy Bypass -File .\WinPerf-Standalone.ps1
+
+PRIMEIROS PASSOS
+----------------
+1. -Modo Diagnostico -> ve o relatorio (CPU, disco, SMART, erros).
+2. -Modo Otimizar -Simular -> ve o que cada correcao faria, sem aplicar.
+3. -Modo Otimizar -> aplica so o que escolheres (-Auto aplica as seguras).
+4. -Modo Vigia -Minutos 15 -Limitar -> observa e baixa a prioridade dos
+   processos que abusam da CPU.
+5. -Modo Restaurar -Tudo -> volta tudo ao estado anterior.
+
+PROCESSOS QUE O WINDOWS REINICIA
+--------------------------------
+A lista de processos (opcao 4 ou -Modo Processos) mostra a origem que
+reinicia cada um (servico, tarefa agendada ou entrada Run). Ao terminar,
+a ferramenta propoe desativar essa origem - tambem registada e reversivel.
+Exemplos: MsMpEng -> WinDefend; SearchIndexer -> WSearch;
+CompatTelRunner -> tarefa "Microsoft Compatibility Appraiser";
+OneDrive -> chave Run do utilizador.
+
+WINDOWS DEFENDER
+----------------
+- DEF-CPU limita a 15% de CPU (mantem a protecao).
+- DEF-HORA passa a varredura agendada para as 03:00.
+- DEF-REALTIME desliga a protecao em tempo real (temporario!).
+- DEF-SERVICO / opcao 7 / -Modo Defender desativa o servico WinDefend.
+  Exige desligar primeiro a Protecao contra adulteracao:
+  Seguranca do Windows > Protecao contra virus e ameacas > Gerir definicoes
+  > Protecao contra adulteracao = Desativada.
+  A Microsoft pode reativar apos grandes atualizacoes.
+
+SEGURANCA E REVERSAO
+--------------------
+- Nenhum processo critico (csrss, lsass, winlogon, wininit, services,
+  svchost, explorer, System) e terminado.
+- Alteracoes guardadas ANTES de serem aplicadas em:
+  %ProgramData%\WinPerf\estado.json   (log: winperf.log)
+- -Modo Restaurar repoe valores, servicos, tarefas e exclusoes.
+- -Simular nao executa nenhuma correcao (nem limpezas de ficheiros).
+
+O QUE NAO FAZ
+-------------
+- Nao e antivirus e nao remove rootkits/virus no System32.
+- Nao apaga ficheiros do Windows (System32 jamais); apenas temporarios e
+  cache, e nunca ficheiros do sistema.
+- Nao corrige hardware (disco a falhar, RAM). O Diagnostico assinala SMART,
+  erros de disco e latencia DPC.
+
+SE O PC ESTIVER INFETADO
+------------------------
+Antivirus desativado sozinho, instaladores apagados ou reinicios forcados
+indicam malware com rootkit. Nesse caso:
+1. desliga a rede;
+2. cria um USB de resgate num PC limpo (Defender Offline, Kaspersky
+   Rescue Disk, ESET SysRescue);
+3. arranca desse USB e faz varrimento completo;
+4. se voltar, reinstala o Windows com USB criado noutro PC (apaga todas as
+   particoes) e faz backup apenas de documentos/fotos.
+Nao confies em scripts (incluindo este) num sistema infetado.
+
+FICHEIROS
+---------
+Executar.bat            menu (duplo clique)
+WinPerf.ps1             programa principal
+WinPerf-Standalone.ps1  tudo num so ficheiro
+WinPerf.config.psd1     configuracao (opcional)
+lib\                    modulos
+testes\                 testes internos
+README.md               documentacao completa
+LEIA-ME.txt             este guia
+build-standalone.ps1    regenerar o ficheiro unico

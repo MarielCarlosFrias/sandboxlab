@@ -1,0 +1,10 @@
+name = "vm-paranoico"
+description = "Máximo isolamento: microVM com kernel separado. Requer 'sandboxlab vm install'."
+min_isolation_level = 0
+network = "none"
+timeout_s = 60
+memory_mb = 256
+max_processes = 64
+max_output_bytes = 500000
+fs_writable_paths = []
+monitor_syscalls = false

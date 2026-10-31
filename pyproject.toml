@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sandboxlab"
+version = "0.1.0"
+description = "Sandbox leve e descartável para executar e analisar programas com relatório estruturado (Linux e Windows)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "SandboxLab contributors" }]
+dependencies = [
+    "pydantic>=2.5",
+    "typer>=0.9",
+    "platformdirs>=4.0",
+]
+
+[project.optional-dependencies]
+gui = ["PySide6>=6.6"]
+mcp = ["mcp>=1.0"]
+api = ["fastapi>=0.110", "uvicorn>=0.29"]
+dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.4"]
+
+[project.scripts]
+sandboxlab = "sandboxlab.cli.main:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"sandboxlab.profiles" = ["builtin/*.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "needs_bwrap: testes que precisam de bwrap funcional (correm fora do sandbox do agente)",
+    "needs_vm: testes que precisam da microVM (KVM + qemu + imagem instalada)",
+]

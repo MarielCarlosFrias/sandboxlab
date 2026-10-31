@@ -1,0 +1,317 @@
+"""WSL2 + bwrap backend — the main Windows backend, level 1 (spec §8.2).
+
+Runs the EXACT same §8.3 bwrap command inside a dedicated WSL distro:
+    wsl.exe -d sandboxlab --exec bwrap ...
+
+Security rules (§8.2 WSL2):
+- the distro MUST have Windows access disabled (/etc/wsl.conf: automount off,
+  interop off, appendWindowsPath off) — `sandboxlab wsl setup` enforces it
+- files enter the distro's OWN filesystem by controlled copy (never a
+  Windows mount inside the sandbox); results come back the same way
+- fds don't cross the wsl.exe boundary → no --json-status-fd; bwrap setup
+  failures are detected from stderr and raise InternalError (exit 4)
+"""
+
+from __future__ import annotations
+
+import base64
+import shutil
+import subprocess
+import time
+from pathlib import PurePosixPath
+
+from ..core.models import (
+    Capabilities,
+    NetworkMode,
+    Profile,
+    Report,
+    RunRequest,
+)
+from ..core.errors import InternalError, InvalidRequestError
+from .base import RawResult, RunContext, reject_bundle, timeout_of
+from .bwrap import build_bwrap_command, program_argv, detect_program_kind
+from typing import Any
+
+DISTRO = "sandboxlab"
+_REMOTE_BASE = "/tmp/sandboxlab"
+
+
+def wsl_conf_text() -> str:
+    """Locked-down /etc/wsl.conf (pure, testable).
+
+    Without this, a malicious program would see C:\\ and could launch
+    .exe files on the host (spec §8.2.2).
+    """
+    return (
+        "[automount]\n"
+        "enabled = false\n\n"
+        "[interop]\n"
+        "enabled = false\n"
+        "appendWindowsPath = false\n"
+    )
+
+
+def build_wsl_command(argv: list[str], distro: str = DISTRO) -> list[str]:
+    """Pure: wrap the in-distro argv with wsl.exe --exec (no shell)."""
+    return ["wsl.exe", "-d", distro, "--exec", *argv]
+
+
+def _wsl(distro_argv: list[str], timeout_s: int = 30,
+         stdin_data: bytes | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        build_wsl_command(distro_argv),
+        input=stdin_data,
+        capture_output=True,
+        timeout=timeout_s,
+    )
+
+
+def remote_available(caps: Capabilities, tool: str) -> bool:
+    """True when the dedicated distro exists AND has `tool` installed."""
+    if shutil.which("wsl.exe") is None or not caps.wsl2:
+        return False
+    try:
+        proc = subprocess.run(
+            build_wsl_command(["which", tool]),
+            capture_output=True, timeout=15,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+class WslBackend:
+    name = "wsl2-bwrap"
+    isolation_level = 1
+
+    def is_available(self, caps: Capabilities) -> bool:
+        if shutil.which("wsl.exe") is None or not caps.wsl2:
+            return False
+        try:
+            return (
+                _wsl(["true"], timeout_s=15).returncode == 0
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    def execute(
+        self,
+        req: RunRequest,
+        caps: Capabilities,
+        profile: Profile,
+        report: Report,
+        settings: Any = None,
+    ) -> Report:
+        # §8.3.3 program classification (host side; same bytes).
+        reject_bundle(req)
+        kind = detect_program_kind(req.binary)
+        if kind in ("pe", "batch"):
+            # The dedicated distro has interop DISABLED (§8.2.2) — Windows
+            # programs cannot be launched from inside it. This is by design.
+            raise InvalidRequestError(
+                "A distro WSL dedicada tem o interop com o Windows "
+                "DESLIGADO (§8.2.2), por isso .exe/.bat não podem ser "
+                "lançados a partir dela. Usa o backend Windows Sandbox ou "
+                "Job Objects para programas Windows."
+            )
+
+        remote = f"{_REMOTE_BASE}-{report.run_id}"
+        ctx = RunContext(
+            run_id=report.run_id,
+            workdir=PurePosixPath(remote),          # distro-side paths
+            sandbox_dir=PurePosixPath(f"{remote}/input"),
+            writable_dir=PurePosixPath(f"{remote}/work"),
+        )
+        ctx.extra["program_argv"] = program_argv(kind, req)
+
+        try:
+            self._setup_dirs(ctx)
+            self._push(req, ctx)
+            ctx.extra["fs_snapshot_before"] = self._snapshot(ctx)
+
+            raw = self._run_isolated(req, ctx, profile, caps)
+            after = self._remote_files(ctx)
+            from ..monitor.fs_diff import diff_snapshots
+
+            ctx.extra["fs_diff_override"] = diff_snapshots(
+                ctx.extra["fs_snapshot_before"], after
+            )
+
+            from ..report.builder import finish_report
+
+            report.duration_ms = raw.wall_time_ms
+            return finish_report(report, raw, req, profile, ctx)
+        finally:
+            if not req.keep:
+                self._cleanup(ctx)
+
+    # -- preparation -------------------------------------------------------
+
+    def _setup_dirs(self, ctx: RunContext) -> None:
+        proc = _wsl([
+            "sh", "-c",
+            f"mkdir -p '{ctx.sandbox_dir}' '{ctx.writable_dir}' && chmod 700 '{ctx.writable_dir}'",
+        ])
+        if proc.returncode != 0:
+            raise InternalError(
+                "Não consegui preparar as pastas na distro WSL: "
+                + proc.stderr.decode("utf-8", errors="replace")[:200]
+            )
+
+    def _push(self, req: RunRequest, ctx: RunContext) -> None:
+        """Copy program + inputs INTO the distro (controlled copy, §8.2)."""
+        files = [req.binary, *req.input_files]
+        for f in files:
+            data = f.read_bytes()
+            b64 = base64.b64encode(data)
+            dest = ctx.sandbox_dir / f.name
+            proc = _wsl(
+                ["sh", "-c", f"base64 -d > '{dest}'"], stdin_data=b64,
+                timeout_s=60,
+            )
+            if proc.returncode != 0:
+                raise InternalError(
+                    f"Falha a copiar '{f.name}' para a distro: "
+                    + proc.stderr.decode("utf-8", errors="replace")[:200]
+                )
+        # exec bit for the program (ELF); harmless for scripts
+        _wsl(["chmod", "755", str(ctx.sandbox_dir / req.binary.name)])
+
+    # -- execution ---------------------------------------------------------
+
+    def _run_isolated(
+        self, req: RunRequest, ctx: RunContext, profile: Profile,
+        caps: Capabilities,
+    ) -> RawResult:
+        max_out = profile.max_output_bytes
+        # Inner layers WITHOUT status fd: bwrap (§8.3.1 mounts + clearenv)
+        # → prlimit. systemd-run inside the distro is not assumed (MVP).
+        inner = build_bwrap_command(req, ctx, profile, status_fd=None)
+        notes = [
+            "WSL2: sem --json-status-fd através do wsl.exe (fds não "
+            "atravessam a fronteira); falhas de preparação detectadas pelo "
+            "stderr.",
+            "systemd-run não é usado na distro (MVP): limites por rlimits.",
+        ]
+
+        network = req.network or profile.network
+        if network == NetworkMode.NONE and not req.light:
+            if remote_available(caps, "strace"):
+                from ..monitor.network import STRACE_LOG_NAME
+                from ..monitor.syscalls import syscall_trace_set
+
+                inner = [
+                    "strace", "-f", "-qq",
+                    "-e", f"trace={syscall_trace_set(profile.monitor_syscalls)}",
+                    "-o", f"{ctx.workdir}/{STRACE_LOG_NAME}",
+                    "--",
+                ] + inner
+            else:
+                notes.append(
+                    "strace indisponível na distro: tentativas de rede não "
+                    "foram registadas (a rede continuou desligada)."
+                )
+        elif req.light:
+            notes.append(
+                "modo leve: monitorização de rede desativada "
+                "(a rede continuou desligada)."
+            )
+
+        argv = build_wsl_command(inner)
+        t0 = time.monotonic()
+        proc = subprocess.Popen(
+            argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+        )
+        timed_out = False
+        try:
+            out, err = proc.communicate(timeout=timeout_of(req, profile))
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            proc.kill()
+            subprocess.run(
+                ["wsl.exe", "--terminate", DISTRO],
+                capture_output=True, timeout=30,
+            )
+            out, err = proc.communicate()
+        wall_ms = int((time.monotonic() - t0) * 1000)
+
+        text_err = err.decode("utf-8", errors="replace")
+        if not timed_out and proc.returncode not in (0, None) and (
+            "bwrap:" in text_err
+        ):
+            # bwrap died before starting the program (no status fd here).
+            raise InternalError(
+                "O bwrap (na distro WSL) não conseguiu preparar o sandbox "
+                f"(o programa não chegou a executar): {text_err.strip()}. "
+                f"argv: {argv}"
+            )
+
+        attempts = []
+        syscalls: list[str] = []
+        remote_log = f"{ctx.workdir}/.sandboxlab_strace.log"
+        try:
+            read = _wsl(["cat", remote_log], timeout_s=20)
+            if read.returncode == 0:
+                text = read.stdout.decode("utf-8", errors="replace")
+                from ..monitor.network import parse_attempts
+
+                attempts = parse_attempts(text)
+                if profile.monitor_syscalls:
+                    from ..monitor.syscalls import parse_failed_syscalls
+
+                    syscalls = parse_failed_syscalls(text)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+        return RawResult(
+            exit_code=proc.returncode if proc.returncode is not None and proc.returncode >= 0 else None,
+            signal=None,
+            timed_out=timed_out,
+            stdout=out[:max_out],
+            stderr=err[:max_out],
+            wall_time_ms=wall_ms,
+            killed_by_limit=None,
+            network_attempts=attempts,
+            syscalls_blocked=syscalls,
+            monitors_unavailable=[
+                *notes,
+                "recursos (pico de memória/CPU) não monitorizados através "
+                "do wsl.exe no MVP",
+            ],
+        )
+
+    # -- results -----------------------------------------------------------
+
+    def _snapshot(self, ctx: RunContext) -> dict[str, tuple[int, str]]:
+        return self._remote_files(ctx)
+
+    def _remote_files(self, ctx: RunContext) -> dict[str, tuple[int, str]]:
+        """(path -> (size, sha256)) of files in the writable area.
+
+        Filenames containing newlines break this listing (documented in
+        docs/DECISIONS.md); spaces are handled by -print0/xargs -0.
+        """
+        script = (
+            f"cd '{ctx.writable_dir}' && find . -type f -print0 | "
+            "xargs -0 sha256sum | while IFS= read -r line; do "
+            'h=${line%% *}; p=${line#*  }; '
+            's=$(stat -c %s "$p"); printf "%s\\t%s\\t%s\\n" "$h" "$s" "${p#./}"; done'
+        )
+        try:
+            proc = _wsl(["sh", "-c", script], timeout_s=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return {}
+        files: dict[str, tuple[int, str]] = {}
+        for line in proc.stdout.decode("utf-8", errors="replace").splitlines():
+            parts = line.split("\t")
+            if len(parts) == 3 and len(parts[0]) == 64:
+                digest, size, path = parts
+                files[path] = (int(size) if size.isdigit() else 0, digest)
+        return files
+
+    def _cleanup(self, ctx: RunContext) -> None:
+        try:
+            _wsl(["rm", "-rf", str(ctx.workdir)], timeout_s=20)
+        except (OSError, subprocess.TimeoutExpired):
+            pass  # /tmp is wiped with the distro anyway

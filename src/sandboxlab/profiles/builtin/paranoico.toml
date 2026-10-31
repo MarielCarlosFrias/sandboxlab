@@ -1,0 +1,11 @@
+name = "paranoico"
+description = "Como strict, com monitorização de syscalls e limites mais baixos."
+min_isolation_level = 1
+network = "none"
+timeout_s = 20
+memory_mb = 256
+cpu_percent = 50
+max_processes = 32
+max_output_bytes = 500000
+fs_writable_paths = []
+monitor_syscalls = true
