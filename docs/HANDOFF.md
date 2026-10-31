@@ -352,3 +352,29 @@ relatório completo**. Achados e correções desta ronda:
 | 4 | arranque medido 4755 ms (meta §8.1.2: < 1500 ms) | `-cpu host` adicionado (sem ele o QEMU emula CPU genérica). Medir de novo: o kernel do host (~13 MB) é a outra metade do custo — a imagem oficial mínima deve cumprir a meta |
 
 **Lição:** validar em ambiente real vale mais que 100 testes off-screen — os bugs 2-4 só apareceram com QEMU a sério.
+
+
+### Resultado final da validação real (microVM, nível 0)
+
+Execução com `vm-paranoico` na máquina do utilizador, **todos os critérios
+do §8.1 cobertos**:
+
+* exit_code 0 propagado do guest; `stderr` vazio;
+* `files.created` devolvido pelo agente dentro da VM, com sha256;
+* rede `none` sem tentativas; `isolation.level = 0`, `backend = qemu-microvm`;
+* imagem 6.12.114 reaproveitada com `--kernel` (vsock built-in, sem
+  instalar `linux-modules-extra`).
+
+Bugs encontrados **na validação real** e corrigidos:
+
+| # | Sintoma | Causa | Correção |
+| --- | --- | --- | --- |
+| 1 | `SameFileError` no `vm install --kernel ...` a apontar para dentro de `vm_dir/<versão>/` | copiar o kernel para cima de si próprio | guarda: só copia quando os caminhos diferem |
+| 2 | `/tmp/work` inexistente no guest | convenção real: a área gravável é `/work` (agent.c:63); o script de demo estava errado | `ola.sh` corrigido; convenção documentada no README |
+| 3 | `-cpu host` duplicado no argv | editor anterior somou uma opção que a lista `machine` já tinha | removido + teste de contagem |
+
+**Arranque: 3638 ms medidos (meta §8.1.2: < 1500 ms).** Não cumprida ainda:
+o kernel do anfitrião (~13 MB) + initramfs busybox (~1,5 MB) dominam o
+arranque. `-cpu host` já está aplicado. A imagem oficial mínima (kernel
+~5 MB, rootfs Alpine) é o caminho previsto para a meta; fica registado
+como limitação conhecida do layout initramfs-only (D23).

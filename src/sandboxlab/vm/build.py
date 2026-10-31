@@ -473,7 +473,12 @@ def build_local_image(
         _compile(src_dir / "init.c", tmp / "init")   # sanity: compiles
         _compile(src_dir / "agent.c", tmp / "agent")
         shutil.copy2(busybox, tmp / "busybox")
-        shutil.copy2(kernel, dest / "vmlinuz")
+        # Reusing a kernel that IS the installed one (SANDBOXLAB_VM_KERNEL
+        # or --kernel pointing into vm_dir/<version>/) must not copy a
+        # file onto itself (SameFileError).
+        kernel_dest = dest / "vmlinuz"
+        if kernel.resolve() != kernel_dest.resolve():
+            shutil.copy2(kernel, kernel_dest)
         initrd = build_initramfs(
             (tmp / "agent").read_bytes(),
             (tmp / "busybox").read_bytes(),

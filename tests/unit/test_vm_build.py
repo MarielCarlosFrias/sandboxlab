@@ -200,3 +200,23 @@ def test_extract_modules_from_image_without_modules(tmp_path):
     path = tmp_path / "initrd.img"
     path.write_bytes(blob)
     assert extract_modules_from_initrd(path) == []
+
+
+@pytest.mark.skipif(not _have("gcc") or host_kernel() is None
+                    or shutil.which("busybox") is None,
+                    reason="gcc/busybox/kernel indisponíveis")
+def test_rebuild_reusing_installed_kernel(tmp_path):
+    """Regression: --kernel pointing INTO the image dir must not copy the
+    kernel onto itself (SameFileError from a real user run)."""
+    from sandboxlab.vm.build import build_local_image
+
+    base = tmp_path / "vm"
+    img = base / "fakekernel"
+    img.mkdir(parents=True)
+    kernel = host_kernel()
+    (img / "vmlinuz").write_bytes(
+        kernel.read_bytes()[:65536]
+    )  # small stand-in, same path shape
+    out = build_local_image(kernel=img / "vmlinuz", dest_base=base)
+    assert out == img
+    assert (out / "initrd.img").is_file()
