@@ -161,3 +161,42 @@ def test_agent_self_tests_compile_and_pass(tmp_path):
     run = subprocess.run([str(out)], capture_output=True, timeout=30)
     assert run.returncode == 0
     assert b"ALL OK" in run.stdout
+
+
+def test_extract_modules_roundtrip():
+    """Modules packed by build_initramfs come back out verbatim."""
+    from sandboxlab.vm.build import build_initramfs, extract_modules_from_initrd
+
+    modules = [
+        ("virtio_vsock.ko", b"\x7fELF\x02\x01\x01" + b"M" * 200),
+        ("vmw_vsock.ko", b"\x7fELF\x02\x01\x01" + b"N" * 300),
+    ]
+    blob = build_initramfs(b"AGENT" + b"\x00" * 64, b"BUSYBOX" + b"\x00" * 64,
+                           modules)
+    import gzip
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(suffix=".img", delete=False) as fh:
+        fh.write(blob)
+        path = Path(fh.name)
+    try:
+        extracted = extract_modules_from_initrd(path)
+    finally:
+        path.unlink(missing_ok=True)
+    names = [n for n, _ in extracted]
+    assert "virtio_vsock.ko" in names and "vmw_vsock.ko" in names
+    by_name = dict(extracted)
+    assert by_name["virtio_vsock.ko"] == modules[0][1]
+    assert by_name["vmw_vsock.ko"] == modules[1][1]
+    # the init/agent/busybox entries are NOT reported as modules
+    assert not any(n in ("init", "agent", "bin/busybox") for n in names)
+
+
+def test_extract_modules_from_image_without_modules(tmp_path):
+    """An initrd without modules yields [] (not an error)."""
+    from sandboxlab.vm.build import build_initramfs, extract_modules_from_initrd
+
+    blob = build_initramfs(b"AGENT" + b"\x00" * 8, b"BUSYBOX" + b"\x00" * 8)
+    path = tmp_path / "initrd.img"
+    path.write_bytes(blob)
+    assert extract_modules_from_initrd(path) == []

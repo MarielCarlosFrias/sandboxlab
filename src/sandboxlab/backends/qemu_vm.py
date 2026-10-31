@@ -112,9 +112,6 @@ def build_qemu_command(
         "-append", "console=ttyS0 quiet rdinit=/init",
         "-m", f"{memory_mb}",
         "-smp", f"{cpus}",
-        # -cpu host on KVM: without it QEMU emulates a generic CPU model and
-        # the boot is measurably slower (boot_ms target < 1.5 s, §8.1.2).
-        "-cpu", "host",
         "-snapshot",
         "-device", vsock_device,
         "-display", "none",

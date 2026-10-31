@@ -230,3 +230,28 @@ def test_select_backend_hint_for_level0():
         select_backend(caps, get_profile("vm-paranoico"))
     assert "vm install" in excinfo.value.message
     assert excinfo.value.exit_code == 3
+
+
+def test_qemu_command_has_no_duplicate_options(tmp_path):
+    """Regression: -cpu host appeared twice (harmless but sloppy)."""
+    from sandboxlab.backends.base import RunContext
+    from sandboxlab.backends.qemu_vm import build_qemu_command
+    from sandboxlab.core.models import Capabilities, Profile, RunRequest
+
+    (tmp_path / "input").mkdir()
+    (tmp_path / "work").mkdir()
+    ctx = RunContext(
+        run_id="t1", workdir=tmp_path,
+        sandbox_dir=tmp_path / "input", writable_dir=tmp_path / "work",
+    )
+    ctx.extra["program_argv"] = ["/sandbox/x"]
+    prog = tmp_path / "prog"
+    prog.write_bytes(b"\x7fELFfake")
+    req = RunRequest(binary=prog, memory_mb=256)
+    caps = Capabilities(platform="linux", vm_accel="kvm", cpu_count=4)
+    cmd = build_qemu_command(
+        req, ctx, Profile(name="vm-paranoico"), caps, tmp_path, 42, None, None
+    )
+    assert cmd.count("-cpu") == 1
+    assert cmd.count("-machine") == 1
+    assert cmd.count("-m") == 1

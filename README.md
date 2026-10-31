@@ -57,6 +57,16 @@ sandboxlab vm install --from-local     # imagem local (kernel + busybox + agente
 sandboxlab vm selftest                 # arranca uma VM real e prova o isolamento
 sandboxlab run ./prog --profile vm-paranoico --json
 
+### Dentro da microVM (convenção do guest)
+
+| Caminho no guest | O quê |
+| --- | --- |
+| `/sandbox` | programa + ficheiros de entrada, montado só de leitura |
+| `/work` | **a única área gravável** (criada e limpa em cada execução) |
+| `/inputs` | disco de entradas read-only quando há `mtools` (opcional) |
+
+O relatório devolve o diff de `/work` calculado pelo agente dentro da VM.
+
 # Servidor MCP para agentes de IA (stdio)
 sandboxlab mcp
 

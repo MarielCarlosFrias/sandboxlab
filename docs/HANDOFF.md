@@ -347,7 +347,7 @@ relatório completo**. Achados e correções desta ronda:
 | # | Achado | Correção |
 | --- | --- | --- |
 | 1 | 6 ERROS: fixture `_isolate_store` não existia (o conftest chama-se `_isolate_run_store`) | nome corrigido em `test_escape_vm.py` |
-| 2 | `/tmp/work` não existia no guest: a imagem 6.12.114 foi construída 43 s ANTES do fix do mkdir no agente | `build_local_image` agora reconstrói quando `agent.c`/`init.c` são mais recentes que o initrd instalado |
+| 2 | `/tmp/work` não existia no guest — **diagnóstico corrigido**: os agentes são idênticos (sha256 igual); a convenão real do guest é `/work` (agent.c linha 63), o script de demo escrevia em `/tmp/work` | `ola.sh` corrigido para `/work`; convenção documentada no README; `build_local_image` mantém a reconstrução por staleness (válida para futuras mudanças do agente) |
 | 3 | `replay.command` vazio no backend VM | `qemu_vm` regista o argv do qemu lançado (o comando do guest vive dentro da VM) |
 | 4 | arranque medido 4755 ms (meta §8.1.2: < 1500 ms) | `-cpu host` adicionado (sem ele o QEMU emula CPU genérica). Medir de novo: o kernel do host (~13 MB) é a outra metade do custo — a imagem oficial mínima deve cumprir a meta |
 

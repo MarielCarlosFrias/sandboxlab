@@ -200,6 +200,61 @@ def decompress_module(data: bytes, name: str) -> bytes:
     )
 
 
+def extract_modules_from_initrd(initrd: Path) -> list[tuple[str, bytes]]:
+    """Read the guest modules back out of an installed image's initrd.
+
+    Used to REBUILD the agent against a kernel whose host modules are gone
+    (real case: image 6.12.114 boots and speaks vsock, but /lib/modules for
+    that kernel no longer exists). The modules are copied verbatim — they
+    were proven working when the image booted.
+    """
+    out: list[tuple[str, bytes]] = []
+    if not initrd.is_file():
+        return out
+    try:
+        raw = gzip.decompress(initrd.read_bytes())
+    except (OSError, gzip.BadGzipFile):
+        return out
+    # Walk the newc archive: header fields are fixed-width hex; names are
+    # NUL-terminated and padded to 4.
+    pos = 0
+    while pos + 110 <= len(raw):
+        if raw[pos:pos + 6] != b"070701":
+            break
+        fields = [
+            int(raw[pos + 6 + i * 8: pos + 6 + (i + 1) * 8], 16)
+            for i in range(13)
+        ]
+        name_size, file_size = fields[11], fields[6]
+        name_start = pos + 110
+        name = raw[name_start:name_start + name_size].split(b"\0", 1)[0]
+        data_start = name_start + name_size
+        data_start += (4 - (data_start % 4)) % 4
+        data = raw[data_start:data_start + file_size]
+        pos = data_start + file_size
+        pos += (4 - (pos % 4)) % 4
+        decoded = name.decode("utf-8", errors="replace")
+        if decoded == "TRAILER!!!":
+            break
+        if decoded.startswith("modules/") and decoded != "modules":
+            out.append((decoded[len("modules/"):], data))
+    return out
+
+
+
+def _reuse_vsock_modules(base: Path) -> list[tuple[str, bytes]]:
+    """vsock modules from any installed image that contains them."""
+    if not base.is_dir():
+        return []
+    for child in sorted(base.iterdir(), reverse=True):
+        initrd = child / "initrd.img"
+        if not initrd.is_file():
+            continue
+        modules = extract_modules_from_initrd(initrd)
+        if any("vsock" in name for name, _ in modules):
+            return modules
+    return []
+
 def collect_vsock_modules(kernel: Path) -> list[tuple[str, bytes]]:
     """Guest modules needed for vsock, as (file name, bytes) pairs.
 
@@ -375,7 +430,21 @@ def build_local_image(
             "ou aponta SANDBOXLAB_VM_KERNEL para uma cópia legível."
         )
     # The guest MUST be able to speak vsock (D24) — fail closed otherwise.
-    guest_modules = collect_vsock_modules(kernel)
+    try:
+        guest_modules = collect_vsock_modules(kernel)
+    except IsolationUnavailableError:
+        # Host modules missing (Ubuntu linux-modules-extra not installed):
+        # REUSE the modules from an installed image that already boots and
+        # speaks vsock — proven working, no system packages needed.
+        guest_modules = _reuse_vsock_modules(vm_dir())
+        if guest_modules:
+            print(
+                "SandboxLab: módulos vsock do kernel do anfitrião "
+                "indisponíveis — a reutilizar os de uma imagem instalada "
+                "que já arranca (D48)."
+            )
+        else:
+            raise
 
     src_dir = Path(__file__).parent
     version = version or kernel_version(kernel)
