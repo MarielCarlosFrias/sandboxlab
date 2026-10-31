@@ -234,6 +234,17 @@ def finish_report(
         report.files.created = report.files.created[:25]
         report.files.modified = report.files.modified[:25]
         report.files.deleted = report.files.deleted[:25]
+    elif req.detail == "full":
+        # §2.1.5: full keeps EVERYTHING — including what the monitors
+        # could not collect. Nothing is trimmed; the report says so.
+        report.warnings.append(
+            "detail=full: relatório completo, sem cortes nas listas."
+        )
+        if not report.syscalls_blocked and not profile.monitor_syscalls:
+            report.monitors_unavailable.append(
+                "syscalls não observadas: o perfil não pede "
+                "monitor_syscalls=true"
+            )
 
     save_report(report)
     return report

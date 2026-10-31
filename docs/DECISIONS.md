@@ -390,3 +390,15 @@ janela exige parar timers + threads explicitamente.
 `share_display=True` notifica incondicionalmente que o isolamento está
 enfraquecido, mesmo que a sessão acabe inutilizável (socket ausente) —
 honestidade primeiro (spec §2.3).
+
+## D46 — Suite de fuga também dentro da microVM (§8.1)
+Novo `tests/integration/test_escape_vm.py` corre os mesmos programas
+hostis com `--profile vm-paranoico`: contidos e reportados (rede off sem
+tentativas, escritas só no área da VM devolvidas pelo agente, timeout,
+memória) e recusa com exit 3 sem imagem. Marcador `needs_vm` salta quando
+KVM/qemu/imagem faltam — salto sempre contabilizado (§8.4.3).
+
+## D47 — `--detail full` é agora distinto de `normal` (§2.1.5)
+`full` não corta nada, avisa que está completo e declara em
+`monitors_unavailable` quando as syscalls não foram observadas (perfil sem
+monitor_syscalls). `brief` continua a reduzir.

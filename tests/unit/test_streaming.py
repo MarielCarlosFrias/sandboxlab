@@ -161,3 +161,47 @@ def test_the_output_is_written_to_the_live_log(tmp_path, monkeypatch):
     assert any("linha 1" in s for s in seen), seen
     # and the file holds everything at the end
     assert "linha 2" in stdout_path("run-live").read_text()
+
+
+def test_detail_levels_change_the_report(tmp_path, monkeypatch):
+    """§2.1.5: brief drops output/lists; full keeps everything and says so."""
+    from sandboxlab.backends.base import RunContext, RawResult
+    from sandboxlab.core.models import (
+        NetworkMode, Profile, Report, ReportIsolation, ReportRequest,
+        RunRequest,
+    )
+    from sandboxlab.report import builder
+
+    monkeypatch.setattr(builder, "save_report", lambda r: None)
+
+    def build(detail):
+        report = Report(
+            run_id="d1", started_at="2026-01-01T00:00:00+00:00",
+            request=ReportRequest(binary="/x/p", args=[], profile="strict"),
+            isolation=ReportIsolation(level=1, backend="bwrap"),
+        )
+        raw = RawResult(
+            exit_code=0, signal=None, timed_out=False,
+            stdout=b"saida", stderr=b"err", wall_time_ms=5,
+        )
+        ctx = RunContext(
+            run_id="d1", workdir=tmp_path, sandbox_dir=tmp_path,
+            writable_dir=tmp_path,
+        )
+        return builder.finish_report(
+            report, raw,
+            RunRequest(binary="/x/p", detail=detail),
+            Profile(name="strict", network=NetworkMode.NONE), ctx,
+        )
+
+    brief = build("brief")
+    assert brief.output.stdout == "" and brief.output.truncated is True
+
+    normal = build("normal")
+    assert normal.output.stdout == "saida"
+
+    full = build("full")
+    assert full.output.stdout == "saida"
+    assert any("detail=full" in w for w in full.warnings)
+    assert any("syscalls não observadas" in m
+               for m in full.monitors_unavailable)
