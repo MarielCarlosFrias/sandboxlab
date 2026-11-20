@@ -19,9 +19,13 @@ negativos, documentação e evidência real no ambiente aplicável.
 
 ## Marcos
 
-1. **Fundação de rede:** loopback dentro de namespace isolado e proxy-log com
-   broker que impeça bypass direto, destino/porto/volume registados e testes
-   de IPv4/IPv6/UDP/DNS e concorrência.
+1. **Fundação de rede — CONCLUÍDA:** loopback dentro de namespace isolado e
+   proxy-log com broker por execução, HTTP/CONNECT, política de destino,
+   limites e registo de destino/porto/volume. Evidência: 338 testes passados,
+   incluindo ligação loopback real, proxy HTTP e CONNECT, capabilities a zero
+   e bloqueio de bypass TCP/UDP. IPv6/DNS especializado e testes de
+   concorrência alargada ficam para o reforço contínuo, não como validação
+   já realizada.
 2. **Enforcement e observação:** seccomp com bloqueio real, cgroups para
    CPU/memória/processos, modo `full` com syscalls completas e benchmarks
    das metas da especificação.

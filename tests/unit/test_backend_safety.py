@@ -67,16 +67,15 @@ def test_raw_result_truncation_flags_default_false():
     assert raw.stderr_truncated is False
 
 
-@pytest.mark.parametrize("mode", [NetworkMode.PROXY_LOG])
-def test_bwrap_rejects_unimplemented_network_modes(tmp_path, mode):
+def test_bwrap_proxy_requires_runtime(tmp_path):
     from sandboxlab.backends.bwrap import build_bwrap_command
-    from sandboxlab.core.errors import InvalidRequestError
+    from sandboxlab.core.errors import InternalError
 
-    with pytest.raises(InvalidRequestError, match="não está implementado"):
+    with pytest.raises(InternalError, match="exige um broker"):
         build_bwrap_command(
-            _req(tmp_path, network=mode),
+            _req(tmp_path, network=NetworkMode.PROXY_LOG),
             _ctx(tmp_path),
-            Profile(name="custom", network=mode),
+            Profile(name="custom", network=NetworkMode.PROXY_LOG),
             None,
         )
 

@@ -12,6 +12,19 @@
 - **Saída do programa:** tratada como não confiável — sanitizada, truncada e
   marcada `untrusted: true` no relatório.
 
+## Rede loopback e proxy-log
+
+- `loopback` cria uma network namespace isolada, sem interfaces externas, com
+  `127.0.0.1` funcional. As capabilities temporárias do setup são removidas
+  antes do relay e do payload.
+- `proxy-log` usa um broker por execução, acessível apenas por um socket UNIX
+  explicitamente montado. O payload permanece sem interfaces externas; um relay
+  em loopback encaminha HTTP/CONNECT ao broker. Não há partilha da rede do host.
+- O broker aplica política de destino, limites e timeouts e regista destino,
+  porto, protocolo e bytes. DNS/UDP direto e ligações que ignoram o proxy não
+  têm rota externa. Aplicações que não respeitam o proxy não recebem esse
+  acesso alternativo.
+
 ## Falhar fechado
 
 Se a máquina não consegue garantir o nível exigido pelo perfil, o SandboxLab

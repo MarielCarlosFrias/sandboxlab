@@ -312,6 +312,37 @@ shift 2
 exec "$setpriv" --bounding-set=-all --inh-caps=-all --ambient-caps=-all -- "$@"
 """
 
+_EGRESS_SOCKET = "/tmp/sandboxlab-egress.sock"
+_EGRESS_BRIDGE = "/tmp/sandboxlab-egress-bridge.py"
+_EGRESS_READY = "/tmp/sandboxlab-egress.ready"
+_EGRESS_SETUP = f"""ip=$1
+setpriv=$2
+bridge=$3
+shift 3
+"$ip" link set dev lo up || exit 126
+"$setpriv" --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
+    /usr/bin/python3 "$bridge" --listen 127.0.0.1:18080 \
+    --socket {_EGRESS_SOCKET} --ready {_EGRESS_READY} &
+bridge_pid=$!
+attempt=0
+while [ ! -f {_EGRESS_READY} ]; do
+    if ! kill -0 "$bridge_pid" 2>/dev/null; then
+        exit 125
+    fi
+    attempt=$((attempt + 1))
+    if [ "$attempt" -gt 100 ]; then
+        kill "$bridge_pid" 2>/dev/null || true
+        exit 124
+    fi
+    sleep 0.05
+done
+"$setpriv" --bounding-set=-all --inh-caps=-all --ambient-caps=-all -- "$@"
+rc=$?
+kill "$bridge_pid" 2>/dev/null || true
+wait "$bridge_pid" 2>/dev/null || true
+exit "$rc"
+"""
+
 
 def build_bwrap_command(
     req: RunRequest,
@@ -328,12 +359,14 @@ def build_bwrap_command(
     setuid bit) — a setuid bwrap refuses --overlay-src (D32)."""
     network = req.network or profile.network
     if network == NetworkMode.PROXY_LOG:
-        raise InvalidRequestError(
-            f"O modo de rede '{network.value}' não está implementado no "
-            "backend bwrap. Este backend não cria proxy/log; recuso executar "
-            "em vez de permitir acesso total à rede. Usa 'none', 'loopback' "
-            "ou 'allow'."
-        )
+        egress = ctx.extra.get("egress")
+        if not isinstance(egress, dict):
+            raise InternalError(
+                "PROXY_LOG exige um broker por execução; o runtime não foi "
+                "configurado neste backend."
+            )
+        if not egress.get("socket_path") or not egress.get("bridge_path"):
+            raise InternalError("Configuração incompleta do proxy de saída.")
     cmd: list[str] = [ctx.extra.get("bwrap_bin") or "bwrap"]
     if status_fd is not None:
         cmd += ["--json-status-fd", str(status_fd)]
@@ -417,9 +450,24 @@ def build_bwrap_command(
     cmd += audio_args
     for key, value in display_env.items():
         cmd += ["--setenv", key, value]
+    if network == NetworkMode.PROXY_LOG:
+        egress = ctx.extra["egress"]
+        cmd += [
+            "--bind",
+            egress["socket_path"],
+            _EGRESS_SOCKET,
+            "--ro-bind",
+            egress["bridge_path"],
+            _EGRESS_BRIDGE,
+        ]
+        for variable in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            for name in (variable, variable.lower()):
+                cmd += ["--setenv", name, "http://127.0.0.1:18080"]
+        for name in ("NO_PROXY", "no_proxy"):
+            cmd += ["--setenv", name, ""]
     if network == NetworkMode.NONE:
         cmd.append("--unshare-net")
-    elif network == NetworkMode.LOOPBACK:
+    elif network in (NetworkMode.LOOPBACK, NetworkMode.PROXY_LOG):
         # --disable-userns enters a nested user namespace, while the netns
         # made by --unshare-all belongs to its parent. Create a second netns
         # from the nested namespace in the trusted launcher below. SYS_ADMIN
@@ -458,8 +506,9 @@ def build_bwrap_command(
     limits += ["--nofile=1024", f"--fsize={256 * 1024 * 1024}", "--"]
 
     program = ctx.extra.get("program_argv") or program_argv("python", req)
-    if network == NetworkMode.LOOPBACK:
+    if network in (NetworkMode.LOOPBACK, NetworkMode.PROXY_LOG):
         shell, ip, unshare, setpriv = _loopback_tools()
+    if network == NetworkMode.LOOPBACK:
         # Fail closed: unshare/ip/setpriv failures all prevent the payload.
         # setpriv empties Inh/Prm/Eff/Bnd/Amb on the subsequent exec; only the
         # fixed setup tools ever receive the temporary namespaced caps.
@@ -473,6 +522,27 @@ def build_bwrap_command(
             "sandboxlab-loopback",
             ip,
             setpriv,
+            *limits,
+            *program,
+        ]
+    if network == NetworkMode.PROXY_LOG:
+        if _minimal_root_executable("/usr/bin/python3") is None:
+            raise InternalError(
+                "PROXY_LOG indisponível: falta /usr/bin/python3 no root mínimo "
+                "para o relay de loopback."
+            )
+        egress = ctx.extra["egress"]
+        return cmd + [
+            unshare,
+            "--net",
+            "--",
+            shell,
+            "-c",
+            _EGRESS_SETUP,
+            "sandboxlab-egress",
+            ip,
+            setpriv,
+            _EGRESS_BRIDGE,
             *limits,
             *program,
         ]
@@ -691,8 +761,12 @@ class BwrapBackend:
                 max_bytes=getattr(settings, "max_bundle_bytes", 512 * 1024 * 1024),
                 max_files=getattr(settings, "max_bundle_files", 20_000),
             )
+        egress_runtime = None
         try:
-            if (req.network or profile.network) == NetworkMode.LOOPBACK:
+            if (req.network or profile.network) in (
+                NetworkMode.LOOPBACK,
+                NetworkMode.PROXY_LOG,
+            ):
                 # Setuid bwrap rejects --cap-add for non-root users. A private
                 # copy uses only unprivileged user namespaces; without it we
                 # cannot prove the LOOPBACK setup, so refuse the run.
@@ -703,6 +777,14 @@ class BwrapBackend:
                         "cópia privada não-setuid do bwrap."
                     )
                 ctx.extra["bwrap_bin"] = private
+            if (req.network or profile.network) == NetworkMode.PROXY_LOG:
+                from ..egress.runtime import EgressRuntime
+
+                egress_runtime = EgressRuntime(workdir).start()
+                ctx.extra["egress"] = {
+                    "socket_path": str(egress_runtime.socket_path),
+                    "bridge_path": str(egress_runtime.bridge_path),
+                }
             entry = self._stage_inputs(
                 req, ctx, overlay_ok, use_cache=getattr(settings, "staging_cache", True)
             )
@@ -774,8 +856,24 @@ class BwrapBackend:
             report.files_accessed_truncated = bool(
                 ctx.extra.get("files_accessed_truncated", False)
             )
+            if egress_runtime is not None:
+                from ..core.models import NetworkAttempt
+
+                for event in egress_runtime.events():
+                    if event.port:
+                        raw.network_attempts.append(
+                            NetworkAttempt(
+                                destination=event.destination,
+                                port=event.port,
+                                protocol=event.protocol,
+                                bytes_sent=event.bytes_sent,
+                                bytes_received=event.bytes_received,
+                            )
+                        )
             return finish_report(report, raw, req, profile, ctx)
         finally:
+            if egress_runtime is not None:
+                egress_runtime.close()
             if not req.keep:
                 shutil.rmtree(workdir, ignore_errors=True)
 
