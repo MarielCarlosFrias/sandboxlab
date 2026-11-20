@@ -67,7 +67,7 @@ def test_raw_result_truncation_flags_default_false():
     assert raw.stderr_truncated is False
 
 
-@pytest.mark.parametrize("mode", [NetworkMode.LOOPBACK, NetworkMode.PROXY_LOG])
+@pytest.mark.parametrize("mode", [NetworkMode.PROXY_LOG])
 def test_bwrap_rejects_unimplemented_network_modes(tmp_path, mode):
     from sandboxlab.backends.bwrap import build_bwrap_command
     from sandboxlab.core.errors import InvalidRequestError

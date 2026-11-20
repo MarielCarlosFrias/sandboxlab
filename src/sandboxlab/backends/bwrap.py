@@ -269,6 +269,50 @@ def program_argv(kind: str, req: RunRequest, entry: str | None = None) -> list[s
     raise InvalidRequestError(f"Tipo de programa desconhecido: {kind}")
 
 
+def _minimal_root_executable(*candidates: str) -> str | None:
+    """Find an executable that really exists below the read-only /usr bind."""
+    for candidate in candidates:
+        path = Path(candidate)
+        if path.is_file() and os.access(path, os.X_OK):
+            return candidate
+    return None
+
+
+def _loopback_tools() -> tuple[str, str, str, str]:
+    """Resolve trusted setup tools, never payload-controlled PATH entries."""
+    shell = "/bin/sh" if _minimal_root_executable("/usr/bin/sh") is not None else None
+    ip = _minimal_root_executable("/usr/bin/ip", "/usr/sbin/ip")
+    unshare = _minimal_root_executable("/usr/bin/unshare", "/usr/sbin/unshare")
+    setpriv = _minimal_root_executable("/usr/bin/setpriv", "/usr/sbin/setpriv")
+    missing = [
+        name
+        for name, path in (
+            ("/bin/sh", shell),
+            ("ip", ip),
+            ("unshare", unshare),
+            ("setpriv", setpriv),
+        )
+        if path is None
+    ]
+    if missing:
+        raise InternalError(
+            "LOOPBACK indisponível: faltam executáveis no root mínimo "
+            f"({', '.join(missing)}). Recuso executar sem loopback configurado."
+        )
+    # The loop above proves all four values are strings.
+    return shell, ip, unshare, setpriv  # type: ignore[return-value]
+
+
+# Fixed text only: tool paths and every payload argument travel as positional
+# parameters. No request data is interpolated into shell source.
+_LOOPBACK_SETUP = """ip=$1
+setpriv=$2
+shift 2
+"$ip" link set dev lo up || exit 126
+exec "$setpriv" --bounding-set=-all --inh-caps=-all --ambient-caps=-all -- "$@"
+"""
+
+
 def build_bwrap_command(
     req: RunRequest,
     ctx: RunContext,
@@ -283,12 +327,12 @@ def build_bwrap_command(
     ctx.extra["bwrap_bin"] may point to a private bwrap copy (without the
     setuid bit) — a setuid bwrap refuses --overlay-src (D32)."""
     network = req.network or profile.network
-    if network in (NetworkMode.LOOPBACK, NetworkMode.PROXY_LOG):
+    if network == NetworkMode.PROXY_LOG:
         raise InvalidRequestError(
             f"O modo de rede '{network.value}' não está implementado no "
-            "backend bwrap. Este backend não cria loopback configurado nem "
-            "proxy/log; recuso executar em vez de permitir acesso total à "
-            "rede. Usa 'none' ou 'allow'."
+            "backend bwrap. Este backend não cria proxy/log; recuso executar "
+            "em vez de permitir acesso total à rede. Usa 'none', 'loopback' "
+            "ou 'allow'."
         )
     cmd: list[str] = [ctx.extra.get("bwrap_bin") or "bwrap"]
     if status_fd is not None:
@@ -375,6 +419,21 @@ def build_bwrap_command(
         cmd += ["--setenv", key, value]
     if network == NetworkMode.NONE:
         cmd.append("--unshare-net")
+    elif network == NetworkMode.LOOPBACK:
+        # --disable-userns enters a nested user namespace, while the netns
+        # made by --unshare-all belongs to its parent. Create a second netns
+        # from the nested namespace in the trusted launcher below. SYS_ADMIN
+        # is required for CLONE_NEWNET; NET_ADMIN configures lo; SETPCAP lets
+        # setpriv empty every capability set before prlimit/the payload exec.
+        cmd += [
+            "--unshare-net",
+            "--cap-add",
+            "CAP_NET_ADMIN",
+            "--cap-add",
+            "CAP_SYS_ADMIN",
+            "--cap-add",
+            "CAP_SETPCAP",
+        ]
     elif network == NetworkMode.ALLOW:
         # --unshare-all includes --unshare-net. This explicit opt-in is
         # required to keep the host network namespace for ALLOW.
@@ -399,6 +458,24 @@ def build_bwrap_command(
     limits += ["--nofile=1024", f"--fsize={256 * 1024 * 1024}", "--"]
 
     program = ctx.extra.get("program_argv") or program_argv("python", req)
+    if network == NetworkMode.LOOPBACK:
+        shell, ip, unshare, setpriv = _loopback_tools()
+        # Fail closed: unshare/ip/setpriv failures all prevent the payload.
+        # setpriv empties Inh/Prm/Eff/Bnd/Amb on the subsequent exec; only the
+        # fixed setup tools ever receive the temporary namespaced caps.
+        return cmd + [
+            unshare,
+            "--net",
+            "--",
+            shell,
+            "-c",
+            _LOOPBACK_SETUP,
+            "sandboxlab-loopback",
+            ip,
+            setpriv,
+            *limits,
+            *program,
+        ]
     return cmd + limits + program
 
 
@@ -615,6 +692,17 @@ class BwrapBackend:
                 max_files=getattr(settings, "max_bundle_files", 20_000),
             )
         try:
+            if (req.network or profile.network) == NetworkMode.LOOPBACK:
+                # Setuid bwrap rejects --cap-add for non-root users. A private
+                # copy uses only unprivileged user namespaces; without it we
+                # cannot prove the LOOPBACK setup, so refuse the run.
+                private = _unprivileged_bwrap_copy(workdir)
+                if private is None:
+                    raise InternalError(
+                        "LOOPBACK indisponível: não foi possível criar uma "
+                        "cópia privada não-setuid do bwrap."
+                    )
+                ctx.extra["bwrap_bin"] = private
             entry = self._stage_inputs(
                 req, ctx, overlay_ok, use_cache=getattr(settings, "staging_cache", True)
             )
