@@ -1,0 +1,52 @@
+# Roadmap da plataforma avançada
+
+Este documento é um plano de trabalho, não uma declaração de funcionalidades
+já existentes. Cada marco só fica concluído com implementação, testes
+negativos, documentação e evidência real no ambiente aplicável.
+
+## Regras de segurança do trabalho
+
+- Desenvolvimento no ramo `feat/advanced-platform`; um commit por marco.
+- Nenhuma opção incompatível com o isolamento é ativada em silêncio.
+- Rede, syscalls e permissões continuam fechadas por omissão.
+- Funcionalidades não suportadas falham com erro explícito, nunca fingem
+  proxy, quota, monitorização ou contenção.
+- Suite completa, Ruff, formatter, ASan/UBSan e selftest real depois de cada
+  alteração ao agente VM. Windows/WSL/WHPX só constam como validados quando
+  executados nesses sistemas.
+- A execução de código hostil fica confinada ao backend adequado; probes
+  adversariais nunca correm no host.
+
+## Marcos
+
+1. **Fundação de rede:** loopback dentro de namespace isolado e proxy-log com
+   broker que impeça bypass direto, destino/porto/volume registados e testes
+   de IPv4/IPv6/UDP/DNS e concorrência.
+2. **Enforcement e observação:** seccomp com bloqueio real, cgroups para
+   CPU/memória/processos, modo `full` com syscalls completas e benchmarks
+   das metas da especificação.
+3. **VM para aplicações reais:** bundles, runtimes dinâmicos/Python,
+   transporte sem mtools/limite de 8 MB, métricas no guest e arranque abaixo
+   de 1,5 s no hardware de referência.
+4. **Cadeia de fornecimento:** build reproduzível, manifesto/SBOM, assinatura
+   minisign, instalação/atualização/remoção verificadas.
+5. **Plataformas:** Podman rootless e Windows/WSL/WHPX reais, com skips
+   explícitos quando o ambiente não existir e sem declarar validação simulada.
+6. **Jobs e auditoria:** fila SQLite, estados duráveis, quotas, recuperação de
+   crashes, concorrência, cancelamento e log append-only de decisões.
+7. **SDK e políticas:** ferramentas tipadas, scopes de ficheiros/rede/processos,
+   allow/ask/deny e exceções de uma só operação com auditoria.
+8. **Orquestração:** scheduler com fusos, goals persistentes e subagentes com
+   árvore/mensagens/limites/cancelamento isolados.
+9. **Consola e artefactos:** interface Web autenticada, WebSocket, previews,
+   downloads e ligação artefacto↔execução↔relatório.
+10. **Revisão final:** testes funcionais, adversariais, concorrência, crashes,
+    distribuição, desempenho e documentação do que continua fora de âmbito.
+
+## Baseline
+
+- Commit base: `e2b8ee0` em `master`.
+- Evidência existente: 324 testes passados e 3 ignorados; selftest microVM
+  11/11; Ruff e formatter limpos; ASan/UBSan do agente `ALL OK`.
+- Ainda não existe evidência local de Windows/WSL/WHPX nem de execução do CI
+  remoto após as últimas alterações.
