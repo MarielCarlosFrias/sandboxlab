@@ -84,6 +84,42 @@ def test_init_script_mounts_and_execs_agent():
     assert "vfat" in INIT_SCRIPT  # read-only input disk (§8.1.2)
     assert "/work" in INIT_SCRIPT  # writable working directory (§8.1.3)
     assert "/sandbox" in INIT_SCRIPT  # program + inputs (§8.3.1 layout)
+    assert "sandboxlab_9p=1" in INIT_SCRIPT
+    assert "version=9p2000.L,ro,nosuid,nodev" in INIT_SCRIPT
+    assert "hostusr /usr" in INIT_SCRIPT
+    assert "payload /sandbox" in INIT_SCRIPT
+    assert "bundle /bundle" in INIT_SCRIPT
+
+
+def test_initramfs_has_dynamic_loader_links():
+    raw = gzip.decompress(build_initramfs(b"AGENT", b"BUSYBOX"))
+    # newc symlink payloads are relative to the initramfs root.
+    assert b"lib\x00" in raw and b"usr/lib\x00" in raw
+    assert b"lib64\x00" in raw and b"usr/lib64\x00" in raw
+
+
+def test_kernel_9p_status_and_manifest(tmp_path, monkeypatch):
+    from sandboxlab.vm import build as vm_build
+
+    kernel = tmp_path / "vmlinuz"
+    kernel.write_bytes(b"K")
+    config = tmp_path / "config"
+    monkeypatch.setattr(vm_build, "kernel_config_path", lambda k: config)
+    config.write_text(
+        "CONFIG_NET_9P=y\nCONFIG_NET_9P_VIRTIO=y\nCONFIG_9P_FS=y\n",
+        encoding="utf-8",
+    )
+    assert vm_build.kernel_9p_status(kernel) == "builtin"
+    config.write_text("CONFIG_NET_9P=y\nCONFIG_9P_FS=m\n", encoding="utf-8")
+    assert vm_build.kernel_9p_status(kernel) == "unavailable"
+    monkeypatch.setattr(vm_build, "kernel_config_path", lambda k: None)
+    assert vm_build.kernel_9p_status(kernel) == "unknown"
+
+    image = tmp_path / "image"
+    image.mkdir()
+    vm_build._write_manifest(image, "test", [], "builtin", "builtin")
+    metadata = json.loads((image / "image.json").read_text())
+    assert metadata["9p"] == "builtin"
 
 
 def test_initramfs_carries_the_guest_modules():

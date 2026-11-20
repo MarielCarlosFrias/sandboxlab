@@ -1,5 +1,7 @@
 """Unit tests: syscall observation (fase 8 t2) + microVM backend (fase 9)."""
 
+from pathlib import Path
+
 import pytest
 
 from sandboxlab.backends.base import RunContext
@@ -152,6 +154,31 @@ def test_qemu_command_input_disk_and_console(tmp_path):
     assert "readonly=on" in joined
     assert "virtio-blk-device,drive=inputs" in joined
     assert f"-serial file:{console}" in joined
+
+
+def test_qemu_command_9p_exports_are_explicit_and_read_only(tmp_path):
+    payload = tmp_path / "payload"
+    bundle = tmp_path / "bundle"
+    payload.mkdir()
+    bundle.mkdir()
+    cmd = build_qemu_command(
+        _req(tmp_path),
+        _ctx(tmp_path),
+        Profile(name="vm-paranoico"),
+        Capabilities(platform="linux", vm_accel="kvm"),
+        tmp_path,
+        42,
+        ninep_mounts={"hostusr": Path("/usr"), "payload": payload, "bundle": bundle},
+    )
+    joined = " ".join(cmd)
+    assert "sandboxlab_9p=1" in joined
+    assert cmd.count("-fsdev") == 3
+    assert joined.count("security_model=none,readonly=on") == 3
+    assert joined.count("virtio-9p-device") == 3
+    for tag in ("hostusr", "payload", "bundle"):
+        assert f"mount_tag={tag}" in joined
+    assert "path=/usr" in joined
+    assert "-drive" not in cmd
 
 
 def test_initrd_path_prefers_initrd_img(tmp_path):

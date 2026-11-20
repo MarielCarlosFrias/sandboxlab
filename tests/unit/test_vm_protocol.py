@@ -18,6 +18,7 @@ from sandboxlab.vm.protocol import (
     build_exec_message,
     pack_argv,
     pack_inputs,
+    safe_guest_path,
     safe_member_name,
     unpack_inputs,
 )
@@ -85,6 +86,38 @@ def test_exec_message_without_program_uses_the_input_disk():
     msg = build_exec_message(["/sandbox/p"])
     assert "program_b64" not in msg
     assert "inputs_b64" not in msg
+
+
+def test_exec_message_9p_carries_only_a_validated_path():
+    msg = build_exec_message(
+        ["/usr/bin/python3", "-B", "/sandbox/big.py"],
+        program_path="/sandbox/big.py",
+    )
+    assert "program_b64" not in msg and "inputs_b64" not in msg
+    assert __import__("base64").b64decode(msg["program_path_b64"]) == (
+        b"/sandbox/big.py"
+    )
+    # No artifact bytes are read or capped in direct-mount mode.
+    assert len(msg["argv_b64"]) < 1024
+
+
+def test_exec_message_9p_rejects_mixed_transports_and_traversal():
+    for bad in ("relative.py", "/sandbox/../etc/passwd", "/sandbox//x", "/etc/../x"):
+        with pytest.raises(ProtocolError):
+            build_exec_message(["/usr/bin/python3", bad], program_path=bad)
+    with pytest.raises(ProtocolError, match="não pode ser combinado"):
+        build_exec_message(["/sandbox/p"], program=b"x", program_path="/sandbox/p")
+    with pytest.raises(ProtocolError, match="não pode ser combinado"):
+        build_exec_message(
+            ["/sandbox/p"], inputs=[("x", b"x")], program_path="/sandbox/p"
+        )
+
+
+def test_safe_guest_path_accepts_only_clean_absolute_paths():
+    assert safe_guest_path("/bundle/bin/main.py") == "/bundle/bin/main.py"
+    for bad in ("/", "/sandbox/", "/sandbox/./x", "/sandbox/..", "/sandbox/a\\b"):
+        with pytest.raises(ProtocolError):
+            safe_guest_path(bad)
 
 
 # --- cross-implementation (Python ↔ C) ------------------------------------

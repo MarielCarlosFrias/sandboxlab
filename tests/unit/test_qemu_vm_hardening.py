@@ -252,15 +252,73 @@ def test_input_disk_error_releases_cid(tmp_path, monkeypatch):
     assert len(released) == 1
 
 
-def test_bundles_and_entrypoint_are_explicitly_rejected(tmp_path):
+def test_bundle_entrypoint_is_contained_and_file_entrypoint_is_rejected(tmp_path):
     folder = tmp_path / "bundle"
     folder.mkdir()
-    with pytest.raises(InvalidRequestError, match="bundles"):
-        qemu._validate_vm_request(RunRequest(binary=folder, entrypoint="main"))
+    (folder / "main.py").write_text("print('ok')", encoding="utf-8")
+    qemu._validate_vm_request(RunRequest(binary=folder, entrypoint="main.py"))
+    with pytest.raises(InvalidRequestError):
+        qemu._validate_vm_request(RunRequest(binary=folder, entrypoint="../main.py"))
     binary = tmp_path / "program"
     binary.write_bytes(b"x")
     with pytest.raises(InvalidRequestError, match="entrypoint"):
         qemu._validate_vm_request(RunRequest(binary=binary, entrypoint="main"))
+
+
+def test_9p_python_and_bundle_argv_use_only_explicit_mounts(tmp_path):
+    program = tmp_path / "main.py"
+    program.write_text("print('dynamic')", encoding="utf-8")
+    argv, target = qemu._program_argv_for(RunRequest(binary=program), True)
+    assert target == "/sandbox/main.py"
+    assert argv[:3] == ["/usr/bin/python3", "-B", target]
+
+    bundle = tmp_path / "app"
+    (bundle / "bin").mkdir(parents=True)
+    entry = bundle / "bin" / "main.py"
+    entry.write_text("print('bundle')", encoding="utf-8")
+    argv, target = qemu._program_argv_for(
+        RunRequest(binary=bundle, entrypoint="bin/main.py"), True
+    )
+    assert target == "/bundle/bin/main.py"
+    assert argv[-1] == target
+
+    with pytest.raises(InvalidRequestError, match="caminhos arbitrários"):
+        qemu._program_argv_for(
+            RunRequest(binary=program, interpreter="/etc/python"), True
+        )
+
+
+def test_9p_large_payload_uses_no_base64_or_vfat(tmp_path, monkeypatch):
+    agent = FakeAgent(successful_events())
+    req, workdir, image, proc, released = install_fake_run(monkeypatch, tmp_path, agent)
+    large = tmp_path / "large.py"
+    large.write_bytes(b"#" + b"x" * (9 * 1024 * 1024) + b"\nprint('ok')\n")
+    req = RunRequest(binary=large, timeout_s=3, memory_mb=128)
+    (image / "image.json").write_text('{"9p":"builtin"}', encoding="utf-8")
+    monkeypatch.setattr(qemu, "_select_9p", lambda img, caps: (True, None))
+
+    backend = qemu.QemuVmBackend()
+    _boot, raw, _entries = backend._run_in_vm(
+        req,
+        workdir,
+        image,
+        Capabilities(platform="linux", vm_accel="kvm"),
+        profile=Profile(name="vm"),
+        run_id="large9p",
+    )
+    assert raw.exit_code == 7
+    assert "program_b64" not in agent.sent and "inputs_b64" not in agent.sent
+    assert base64.b64decode(agent.sent["program_path_b64"]) == b"/sandbox/large.py"
+    assert backend._vm_details["transport"] == "9p+vsock"
+    assert backend._vm_details["payload_transport"] == "9p"
+    assert {m["tag"] for m in backend._vm_details["mounts"]} == {
+        "hostusr",
+        "payload",
+        "bundle",
+    }
+    assert all(m["readonly"] for m in backend._vm_details["mounts"])
+    assert not (workdir / "inputs.vfat").exists()
+    assert proc.waited and len(released) == 1
 
 
 def test_vfat_mkfs_and_mcopy_failures_are_checked(tmp_path, monkeypatch):
