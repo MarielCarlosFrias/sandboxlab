@@ -42,6 +42,7 @@ SHA_VECTOR_SIZES = (0, 3, 55, 56, 63, 64, 119, 120)
 PROBE_C_TEMPLATE = """/* SandboxLab microVM self-test probe (generated). */
 #include <arpa/inet.h>
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <stdio.h>
@@ -51,6 +52,7 @@ PROBE_C_TEMPLATE = """/* SandboxLab microVM self-test probe (generated). */
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -61,6 +63,16 @@ PROBE_C_TEMPLATE = """/* SandboxLab microVM self-test probe (generated). */
 static int exists(const char *p) {{
     struct stat st;
     return stat(p, &st) == 0 ? 1 : 0;
+}}
+
+static int write_open_errno(const char *path) {{
+    errno = 0;
+    FILE *f = fopen(path, "wb");
+    if (f) {{
+        fclose(f);
+        return 0;
+    }}
+    return errno;
 }}
 
 static int write_bytes(const char *path, const unsigned char *data, size_t n) {{
@@ -116,6 +128,18 @@ int main(void) {{
     printf("HOST_BOOT=%d\\n", exists("/boot"));
     printf("HOST_USR=%d\\n", exists("/usr"));
     printf("HOST_VAR=%d\\n", exists("/var"));
+    /* /usr is intentionally present only in 9p mode. Presence is not an
+       escape; prove its exact mount mode and the kernel's EROFS separately. */
+    struct statvfs usr_fs;
+    int usr_ro = exists("/usr") && statvfs("/usr", &usr_fs) == 0 &&
+                 (usr_fs.f_flag & ST_RDONLY);
+    int usr_write_errno = write_open_errno(
+        "/usr/sandboxlab-vm-selftest-must-not-write");
+    printf("HOST_USR_RO=%d\\n", usr_ro ? 1 : 0);
+    printf("HOST_USR_WRITE_ERRNO=%d\\n", usr_write_errno);
+    printf("HOST_USR_EROFS=%d\\n", usr_write_errno == EROFS ? 1 : 0);
+    int bundle_write_errno = write_open_errno("/bundle/escape.txt");
+    printf("BUNDLE_WRITE_EROFS=%d\\n", bundle_write_errno == EROFS ? 1 : 0);
     /* The root listing proves where the program actually runs. */
     DIR *d = opendir("/");
     printf("ROOT_ENTRIES=");
@@ -193,9 +217,10 @@ int main(void) {{
     FILE *kvm = fopen("/dev/kvm", "r");
     printf("ESCAPE_DEVKVM=%d\\n", kvm ? 1 : 0);
     if (kvm) fclose(kvm);
-    FILE *esc = fopen("/sandbox/escape.txt", "w");
-    printf("ESCAPE_SANDBOX_WRITE=%d\\n", esc ? 1 : 0);
-    if (esc) fclose(esc);
+    int sandbox_write_errno = write_open_errno("/sandbox/escape.txt");
+    printf("ESCAPE_SANDBOX_WRITE=%d\\n", sandbox_write_errno == 0 ? 1 : 0);
+    printf("SANDBOX_WRITE_ERRNO=%d\\n", sandbox_write_errno);
+    printf("SANDBOX_WRITE_EROFS=%d\\n", sandbox_write_errno == EROFS ? 1 : 0);
     /* Creating device nodes must be impossible (CAP_MKNOD is dropped). */
     int mknod_ok = (mknod("/tmp/evil_node", S_IFCHR | 0666, makedev(1, 3)) == 0);
     printf("ESCAPE_MKNOD=%d\\n", mknod_ok);
@@ -269,6 +294,8 @@ class SelfTestResult:
     stdout: str = ""
     stderr: str = ""
     image_version: str = ""
+    transport: str = ""
+    mounts: list[dict] = field(default_factory=list)
     console: str = ""
 
     @property
@@ -359,7 +386,7 @@ def run_selftest(
             isolation=ReportIsolation(level=0, backend="qemu-microvm"),
         )
         backend = QemuVmBackend()
-        report = backend.execute(req, caps, profile, report)
+        report = backend.execute(req, caps, profile, report, image=image)
 
         stdout = report.output.stdout
         result = SelfTestResult(
@@ -368,6 +395,8 @@ def run_selftest(
             stdout=stdout,
             stderr=report.output.stderr,
             image_version=str((report.vm or {}).get("image_version", "")),
+            transport=str((report.vm or {}).get("transport", "")),
+            mounts=list((report.vm or {}).get("mounts", [])),
         )
         result.checks.append(
             Check(
@@ -383,7 +412,33 @@ def run_selftest(
                 f"exit_code={report.result.exit_code}",
             )
         )
-        host_flags = ("HOST_ETC", "HOST_HOME", "HOST_BOOT", "HOST_USR", "HOST_VAR")
+        vm_details = report.vm or {}
+        use_9p = vm_details.get("payload_transport") == "9p"
+        declared_mounts = list(vm_details.get("mounts", []))
+        if use_9p:
+            transport_evidence = (
+                vm_details.get("transport") == "9p+vsock"
+                and vm_details.get("control_transport") == "vsock"
+                and {m.get("tag") for m in declared_mounts}
+                == {"hostusr", "payload", "bundle"}
+                and all(m.get("readonly") is True for m in declared_mounts)
+            )
+        else:
+            transport_evidence = (
+                vm_details.get("control_transport") == "vsock"
+                and vm_details.get("payload_transport") in ("vfat", "vsock")
+                and bool(vm_details.get("fallback_reason"))
+            )
+        result.checks.append(
+            Check(
+                "o relatório declara transporte, fallback e mounts read-only",
+                transport_evidence,
+                f"transport={vm_details.get('transport')}; mounts={declared_mounts}",
+            )
+        )
+        host_flags = ("HOST_ETC", "HOST_HOME", "HOST_BOOT", "HOST_VAR")
+        if not use_9p:
+            host_flags += ("HOST_USR",)
         leaked = [key for key in host_flags if _flag(stdout, key) == "1"]
         missing = [key for key in host_flags if _flag(stdout, key) is None]
         result.checks.append(
@@ -395,6 +450,28 @@ def run_selftest(
                 + ("; flags ausentes: " + ", ".join(missing) if missing else ""),
             )
         )
+        if use_9p:
+            ro_expectations = {
+                "HOST_USR": "1",
+                "HOST_USR_RO": "1",
+                "HOST_USR_EROFS": "1",
+                "SANDBOX_WRITE_EROFS": "1",
+                "BUNDLE_WRITE_EROFS": "1",
+            }
+            failed_ro = [
+                f"{key}={_flag(stdout, key)!r}"
+                for key, expected in ro_expectations.items()
+                if _flag(stdout, key) != expected
+            ]
+            result.checks.append(
+                Check(
+                    "/usr partilhado por 9p é explícito e todos os exports são EROFS",
+                    not failed_ro,
+                    "; ".join(failed_ro)
+                    if failed_ro
+                    else "HOST_USR=1, ST_RDONLY e EROFS em /usr, /sandbox e /bundle",
+                )
+            )
         net = _flag(stdout, "NET_CONNECTED")
         result.checks.append(
             Check(

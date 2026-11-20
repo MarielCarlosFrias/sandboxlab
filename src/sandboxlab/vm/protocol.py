@@ -1,8 +1,9 @@
 """Wire protocol between the host and the in-VM agent (spec §8.1.3).
 
-The agent speaks JSON lines over virtio-vsock. Everything binary (the
-program, the input files, argv) travels base64-encoded inside ONE JSON
-line, so the protocol never depends on text escaping.
+The agent speaks JSON lines over virtio-vsock. In the legacy transports,
+program/input bytes travel base64-encoded inside ONE JSON line. With 9p,
+only argv and the explicitly mounted program path are encoded; file bytes
+stay on the read-only host export and never cross vsock.
 
 This module is the single source of truth for the host side. The guest side
 is implemented in C (``vm/agent.c``); the two implementations are kept in
@@ -67,6 +68,28 @@ def safe_member_name(name: str) -> str:
     return base
 
 
+def safe_guest_path(path: str) -> str:
+    """Validate a clean absolute path used by the direct-mount protocol.
+
+    Containment in an explicitly exported mount is enforced again by the C
+    agent. Rejecting dot components, repeated separators and backslashes here
+    keeps both implementations unambiguous and prevents lexical traversal.
+    """
+    if (
+        not isinstance(path, str)
+        or not path.startswith("/")
+        or path == "/"
+        or path.endswith("/")
+        or "\\" in path
+        or any(ord(char) < 0x20 for char in path)
+    ):
+        raise ProtocolError(f"Caminho absoluto do guest inseguro: {path!r}")
+    parts = path.split("/")[1:]
+    if any(part in ("", ".", "..") for part in parts):
+        raise ProtocolError(f"Caminho do guest contém traversal: {path!r}")
+    return path
+
+
 def pack_inputs(items: Iterable[tuple[str, bytes]]) -> bytes:
     """Build the ``inputs_b64`` blob for a set of (name, data) pairs."""
     entries = [(safe_member_name(name), data) for name, data in items]
@@ -122,18 +145,28 @@ def build_exec_message(
     program: bytes | None = None,
     inputs: Sequence[tuple[str, bytes]] = (),
     limits: dict | None = None,
+    program_path: str | None = None,
 ) -> dict:
     """Build the JSON message that asks the agent to run a program.
 
     ``program`` is the program bytes (delivered over vsock). When it is
-    ``None`` the agent must find the program on the read-only input disk
-    (``/sandbox/<name>``).
+    ``None`` the agent must find the program on the read-only input disk.
+    ``program_path`` instead selects direct execution from an explicit 9p
+    mount; it is mutually exclusive with byte transfers and has no 8 MiB cap.
     """
+    if program_path is not None:
+        safe_guest_path(program_path)
+        if program is not None or inputs:
+            raise ProtocolError(
+                "program_path (9p) não pode ser combinado com bytes por vsock."
+            )
     message: dict = {
         "cmd": "exec",
         "argv_b64": encode_b64(pack_argv(argv)),
         "limits": limits or {},
     }
+    if program_path is not None:
+        message["program_path_b64"] = encode_b64(program_path.encode("utf-8"))
     if program is not None:
         if len(program) > MAX_TRANSFER_BYTES:
             raise ProtocolError(

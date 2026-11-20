@@ -41,6 +41,8 @@ _REQUIRED_TOOLS = ("gcc",)
 #: Guest module needed for the vsock transport (built-in in most kernels).
 VSOCK_MODULE = "virtio_vsock"
 _VSOCK_STATUSES = frozenset(("builtin", "module", "unknown"))
+_NINEP_STATUSES = frozenset(("builtin", "unavailable", "unknown"))
+_NINEP_OPTIONS = ("CONFIG_NET_9P", "CONFIG_NET_9P_VIRTIO", "CONFIG_9P_FS")
 _MODULE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*\.ko\Z")
 
 
@@ -159,6 +161,22 @@ def kernel_option(kernel: Path, option: str) -> str | None:
 def kernel_has_vsock_builtin(kernel: Path) -> bool:
     """True when the kernel has virtio-vsock compiled in (not a module)."""
     return kernel_option(kernel, "CONFIG_VIRTIO_VSOCKETS") == "y"
+
+
+def kernel_9p_status(kernel: Path) -> str:
+    """Declare only the built-in 9p layout supported by this initramfs.
+
+    Missing 9p is optional: the backend retains its explicit VFAT/vsock
+    fallback. A partial or modular configuration is not optimistically called
+    builtin because this builder does not pack the corresponding 9p modules.
+    """
+    values = kernel_config_values(kernel)
+    options = [values.get(name) for name in _NINEP_OPTIONS]
+    if all(value == "y" for value in options):
+        return "builtin"
+    if any(value is not None for value in options):
+        return "unavailable"
+    return "unknown"
 
 
 def modules_root(kernel: Path) -> Path:
@@ -667,6 +685,30 @@ def _init_script(module_names: list[str]) -> str:
             "if [ -b /dev/vda ]; then "
             "/bin/busybox mount -t vfat -o ro /dev/vda /inputs 2>/dev/null; fi"
         ),
+        # 9p is negotiated by the host in image.json and enabled explicitly
+        # on the kernel command line. Mount errors are fatal: never execute a
+        # request against a missing export or silently switch to another root.
+        "if /bin/busybox grep -q 'sandboxlab_9p=1' /proc/cmdline; then",
+        "  /bin/busybox mkdir -p /usr /bundle",
+        (
+            "  /bin/busybox mount -t 9p "
+            "-o trans=virtio,version=9p2000.L,ro,nosuid,nodev hostusr /usr || "
+            "{ echo 'sandboxlab: FALHA mount 9p hostusr /usr' >&2; "
+            "/bin/busybox poweroff -f; exit 1; }"
+        ),
+        (
+            "  /bin/busybox mount -t 9p "
+            "-o trans=virtio,version=9p2000.L,ro,nosuid,nodev payload /sandbox || "
+            "{ echo 'sandboxlab: FALHA mount 9p payload /sandbox' >&2; "
+            "/bin/busybox poweroff -f; exit 1; }"
+        ),
+        (
+            "  /bin/busybox mount -t 9p "
+            "-o trans=virtio,version=9p2000.L,ro,nosuid,nodev bundle /bundle || "
+            "{ echo 'sandboxlab: FALHA mount 9p bundle /bundle' >&2; "
+            "/bin/busybox poweroff -f; exit 1; }"
+        ),
+        "fi",
     ]
     for name in module_names:
         lines.append(
@@ -711,6 +753,12 @@ def build_initramfs(
     ino += 1
     if module_names:
         _cpio_add_dir(out, ino, "modules")
+        ino += 1
+    # The dynamically linked host /usr export supplies the ELF loader and
+    # libraries at their conventional absolute paths. These links are broken
+    # in legacy mode (where /usr is deliberately absent) and harmless there.
+    for name, target in (("lib", "usr/lib"), ("lib64", "usr/lib64")):
+        _cpio_add(out, ino, 0o120777, name, target.encode("ascii"))
         ino += 1
     entries = [
         ("init", _init_script(module_names).encode("utf-8")),
@@ -776,6 +824,7 @@ def build_local_image(
     # A new installation only concludes with builtin support proven by the
     # config or with modules whose kernel identity and vermagic are proven.
     vsock = "builtin" if kernel_has_vsock_builtin(kernel) else "module"
+    ninep = kernel_9p_status(kernel)
     try:
         guest_modules = collect_vsock_modules(kernel)
     except IsolationUnavailableError as exc:
@@ -820,7 +869,7 @@ def build_local_image(
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    _write_manifest(dest, version, guest_modules, vsock)
+    _write_manifest(dest, version, guest_modules, vsock, ninep)
     return dest
 
 
@@ -829,6 +878,7 @@ def _write_manifest(
     version: str,
     modules: list[tuple[str, bytes]] | None = None,
     vsock: str | None = None,
+    ninep: str = "unknown",
 ) -> None:
     modules = modules or []
     _validate_version(version)
@@ -838,6 +888,8 @@ def _write_manifest(
     vsock = vsock or ("module" if modules else "unknown")
     if vsock not in _VSOCK_STATUSES:
         raise IsolationUnavailableError(f"Estado vsock inválido: {vsock!r}.")
+    if ninep not in _NINEP_STATUSES:
+        raise IsolationUnavailableError(f"Estado 9p inválido: {ninep!r}.")
     if (
         (vsock == "builtin" and modules)
         or (vsock == "module" and not modules)
@@ -855,6 +907,7 @@ def _write_manifest(
                 else ("whpx" if platform.system() == "Windows" else "none"),
                 "layout": "initramfs+host-kernel (sem rootfs Alpine; D23)",
                 "vsock": vsock,
+                "9p": ninep,
                 "guest_modules": names,
             },
             indent=2,
@@ -863,7 +916,7 @@ def _write_manifest(
     )
     lines = []
     for f in sorted(dest.iterdir()):
-        if f.name in ("image.json", "SHA256SUMS"):
+        if f.name in ("image.json", "SHA256SUMS") or f.is_symlink() or not f.is_file():
             continue
         lines.append(f"{_sha256_file(f)}  {f.name}")
     (dest / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")

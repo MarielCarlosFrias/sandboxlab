@@ -32,9 +32,12 @@ negativos, documentação e evidência real no ambiente aplicável.
    skips; launcher com I/O normal preservado e chamadas perigosas bloqueadas.
    Benchmarks: help <200 ms, RSS <60 MiB, probe <20 ms e bwrap <300 ms na
    amostra válida; boot VM continua acima de 1,5 s e fica para otimização.
-3. **VM para aplicações reais:** bundles, runtimes dinâmicos/Python,
-   transporte sem mtools/limite de 8 MB, métricas no guest e arranque abaixo
-   de 1,5 s no hardware de referência.
+3. **VM para aplicações reais — 9p CONCLUÍDO; desempenho pendente:**
+   bundles e runtimes dinâmicos/Python por 9p read-only, sem limite de 8 MB,
+   fallback explícito VFAT/vsock, relatório de transporte/mounts e prova EROFS.
+   Evidência: 391 testes passados e 3 skips; selftest 12/12, Python dinâmico e
+   bundle com imports/dados reais. Métricas no guest e boot abaixo de 1,5 s
+   continuam pendentes; opções ACPI/loglevel/PMU não melhoraram o boot.
 4. **Cadeia de fornecimento:** build reproduzível, manifesto/SBOM, assinatura
    minisign, instalação/atualização/remoção verificadas.
 5. **Plataformas:** Podman rootless e Windows/WSL/WHPX reais, com skips

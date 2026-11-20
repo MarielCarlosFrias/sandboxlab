@@ -9,9 +9,11 @@
  * Protocol v1 (host → agent), one JSON line:
  *   {"cmd":"exec","argv_b64":"<NUL-packed argv>","limits":{"timeout_s":N,
  *    "memory_mb":N,"max_processes":N},
- *    "program_b64":"<optional: program bytes>","inputs_b64":...}
- * Program source: program_b64 written to /sandbox/<name>, or (when absent)
- * the read-only input disk already mounted at /inputs.
+ *    "program_b64":"<optional: program bytes>","inputs_b64":...,
+ *    "program_path_b64":"<optional: absolute path in an explicit 9p mount>"}
+ * Program source: program_b64 written to /sandbox/<name>, the read-only input
+ * disk at /inputs, or direct execution from program_path_b64. The last mode
+ * transfers no program/input bytes over vsock and rejects every other source.
  *
  * The guest layout mirrors the bwrap sandbox (§8.3.1): the program and the
  * input files live in /sandbox (read-only from the program's point of
@@ -240,6 +242,62 @@ static int name_is_safe(const char *name, size_t n) {
     for (size_t i = 0; i < n; i++) {
         char c = name[i];
         if (c == '/' || c == '\\' || c < 0x20) return 0;
+    }
+    return 1;
+}
+
+/* Direct 9p execution accepts clean absolute paths only in explicitly
+   mounted/trusted trees. The host repeats this policy, but the guest is the
+   security boundary and never relies on the host's validation alone. */
+static int path_within(const char *path, const char *root) {
+    size_t n = strlen(root);
+    return !strcmp(path, root) ||
+           (!strncmp(path, root, n) && path[n] == '/');
+}
+
+static int path_is_clean_absolute(const char *path) {
+    size_t n = strlen(path);
+    if (n < 2 || n >= 4096 || path[0] != '/' || path[n - 1] == '/' ||
+        strstr(path, "//"))
+        return 0;
+    for (size_t i = 0; i < n; i++)
+        if ((unsigned char)path[i] < 0x20 || path[i] == '\\') return 0;
+    const char *part = path + 1;
+    while (*part) {
+        const char *slash = strchr(part, '/');
+        size_t len = slash ? (size_t)(slash - part) : strlen(part);
+        if (!len || (len == 1 && part[0] == '.') ||
+            (len == 2 && part[0] == '.' && part[1] == '.'))
+            return 0;
+        if (!slash) break;
+        part = slash + 1;
+    }
+    return 1;
+}
+
+static int direct_target_root(const char *path) {
+    return path_within(path, SANDBOX_DIR) || path_within(path, "/bundle");
+}
+
+static int direct_exec_root(const char *path) {
+    return direct_target_root(path) || path_within(path, "/usr") ||
+           path_within(path, "/bin") || path_within(path, "/sbin");
+}
+
+static int direct_path_valid(const char *path, int target) {
+    if (!path_is_clean_absolute(path)) return 0;
+    if (target ? !direct_target_root(path) : !direct_exec_root(path)) return 0;
+    char resolved[4096];
+    if (!realpath(path, resolved) || !path_is_clean_absolute(resolved)) return 0;
+    if (target ? !direct_target_root(resolved) : !direct_exec_root(resolved))
+        return 0;
+    struct stat st;
+    if (target) {
+        /* Bundle entrypoint symlinks are rejected even when they point back
+           into the export; resource symlinks elsewhere remain untouched. */
+        if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+    } else if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+        return 0;
     }
     return 1;
 }
@@ -533,6 +591,11 @@ static int seal_sandbox(void) {
     return statvfs(SANDBOX_DIR, &st) == 0 && (st.f_flag & ST_RDONLY) ? 0 : -1;
 }
 
+static int mount_is_read_only(const char *path) {
+    struct statvfs st;
+    return statvfs(path, &st) == 0 && (st.f_flag & ST_RDONLY) ? 0 : -1;
+}
+
 /* Remove everything inside a directory (the mount point stays). */
 static int wipe_dir(const char *path) {
     DIR *d = opendir(path);
@@ -819,20 +882,49 @@ static int handle_exec(int fd, const char *line) {
     argv[argc] = NULL;
     if (argc == 0) { free(argv_blob); return -1; }
 
-    const char *slash = strrchr(argv[0], '/');
-    const char *prog_name = slash ? slash + 1 : argv[0];
-    if (!name_is_safe(prog_name, strlen(prog_name))) {
-        send_event(fd, "{\"event\":\"error\",\"message\":\"unsafe program name\"}");
-        free(argv_blob);
-        return -1;
-    }
+    const char *dp = NULL;
+    size_t dpn = 0;
+    int direct_key = json_str_span(line, "program_path_b64", &dp, &dpn) == 0;
+    int direct = direct_key && dpn > 0;
+    char direct_path[4096];
+    const char *prog_name = NULL;
     char prog_path[512];
-    if (snprintf(prog_path, sizeof prog_path, "%s/%s", SANDBOX_DIR, prog_name) >=
-        (int)sizeof prog_path) {
-        free(argv_blob);
-        return -1;
+    if (direct_key) {
+        /* A present but empty direct path is an error, never a downgrade to
+           the legacy input-disk branch. 5460 is base64 for a 4095-byte path. */
+        if (!direct || dpn > 5460) {
+            send_event(fd, "{\"event\":\"error\",\"message\":\"invalid direct program path\"}");
+            free(argv_blob);
+            return -1;
+        }
+        long path_len = b64_decode(dp, dpn, (unsigned char *)direct_path);
+        if (path_len <= 0 || path_len >= (long)sizeof direct_path) {
+            free(argv_blob);
+            return -1;
+        }
+        direct_path[path_len] = 0;
+        if (strlen(direct_path) != (size_t)path_len ||
+            !direct_path_valid(direct_path, 1) ||
+            !direct_path_valid(argv[0], 0)) {
+            send_event(fd, "{\"event\":\"error\",\"message\":\"unsafe path outside explicit mounts\"}");
+            free(argv_blob);
+            return -1;
+        }
+    } else {
+        const char *slash = strrchr(argv[0], '/');
+        prog_name = slash ? slash + 1 : argv[0];
+        if (!name_is_safe(prog_name, strlen(prog_name))) {
+            send_event(fd, "{\"event\":\"error\",\"message\":\"unsafe program name\"}");
+            free(argv_blob);
+            return -1;
+        }
+        if (snprintf(prog_path, sizeof prog_path, "%s/%s", SANDBOX_DIR, prog_name) >=
+            (int)sizeof prog_path) {
+            free(argv_blob);
+            return -1;
+        }
+        argv[0] = prog_path;
     }
-    argv[0] = prog_path;
 
     if ((mkdir(SANDBOX_DIR, 0755) != 0 && errno != EEXIST) ||
         (mkdir(WORK_DIR, 0755) != 0 && errno != EEXIST)) {
@@ -844,7 +936,14 @@ static int handle_exec(int fd, const char *line) {
     const char *pb = NULL;
     size_t pbn = 0;
     int have_b64 = json_str_span(line, "program_b64", &pb, &pbn) == 0 && pbn > 0;
-    if (have_b64) {
+    if (direct && have_b64) {
+        send_event(fd, "{\"event\":\"error\",\"message\":\"9p direct path cannot carry program bytes\"}");
+        free(argv_blob);
+        return -1;
+    }
+    if (direct) {
+        /* The program and inputs already exist only on their RO 9p exports. */
+    } else if (have_b64) {
         unsigned char *prog = malloc(pbn);
         if (!prog) { free(argv_blob); return -1; }
         long pn = b64_decode(pb, pbn, prog);
@@ -872,8 +971,13 @@ static int handle_exec(int fd, const char *line) {
 
     const char *ib = NULL;
     size_t ibn = 0;
-    if (json_str_span(line, "inputs_b64", &ib, &ibn) == 0 && ibn > 0 &&
-        write_inputs(ib, ibn) != 0) {
+    int have_inputs = json_str_span(line, "inputs_b64", &ib, &ibn) == 0 && ibn > 0;
+    if (direct && have_inputs) {
+        send_event(fd, "{\"event\":\"error\",\"message\":\"9p direct path cannot carry input bytes\"}");
+        free(argv_blob);
+        return -1;
+    }
+    if (!direct && have_inputs && write_inputs(ib, ibn) != 0) {
         send_event(fd, "{\"event\":\"error\",\"message\":\"invalid inputs blob\"}");
         free(argv_blob);
         return -1;
@@ -885,8 +989,12 @@ static int handle_exec(int fd, const char *line) {
         free(argv_blob);
         return -1;
     }
-    if (seal_sandbox() != 0) {
-        send_event(fd, "{\"event\":\"error\",\"message\":\"cannot seal sandbox read-only\"}");
+    if (seal_sandbox() != 0 ||
+        (direct && path_within(direct_path, "/bundle") &&
+         mount_is_read_only("/bundle") != 0) ||
+        (direct && path_within(argv[0], "/usr") &&
+         mount_is_read_only("/usr") != 0)) {
+        send_event(fd, "{\"event\":\"error\",\"message\":\"cannot verify explicit mounts read-only\"}");
         free(argv_blob);
         return -1;
     }
@@ -1158,6 +1266,18 @@ int main(void) {
     CHECK(name_is_safe("a/b", 3) == 0);
     CHECK(name_is_safe(".hidden", 7) == 0);
     CHECK(name_is_safe("", 0) == 0);
+    /* Direct-mount paths: absolute is not sufficient; dot components,
+       repeated separators and non-explicit roots are all rejected. */
+    CHECK(path_is_clean_absolute("/sandbox/prog") == 1);
+    CHECK(path_is_clean_absolute("/bundle/bin/main.py") == 1);
+    CHECK(path_is_clean_absolute("/sandbox/../etc/passwd") == 0);
+    CHECK(path_is_clean_absolute("/sandbox//prog") == 0);
+    CHECK(path_is_clean_absolute("sandbox/prog") == 0);
+    CHECK(path_is_clean_absolute("/sandbox/./prog") == 0);
+    CHECK(direct_target_root("/bundle/bin/main.py") == 1);
+    CHECK(direct_target_root("/etc/passwd") == 0);
+    CHECK(direct_exec_root("/usr/bin/python3") == 1);
+    CHECK(direct_exec_root("/home/user/prog") == 0);
     /* inputs blob: hand-built (magic, version, count=1, name_len, size,
        name, data) */
     unsigned char blob[64];
