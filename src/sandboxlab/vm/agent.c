@@ -35,6 +35,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <grp.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -43,6 +45,8 @@
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
+#include <sys/statvfs.h>
+#include <time.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -60,8 +64,14 @@
 #define VSOCK_PORT 5252
 #define MAX_LINE (40u * 1024u * 1024u)   /* 40 MB per JSON line */
 #define MAX_ARGS 64
+#ifndef WORK_DIR
 #define WORK_DIR "/work"
+#endif
+#ifndef SANDBOX_DIR
 #define SANDBOX_DIR "/sandbox"
+#endif
+#define SANDBOX_UID 65534
+#define SANDBOX_GID 65534
 
 /* ------------------------------------------------------------------ */
 /* base64 decode (standard alphabet, ignores '=' padding)              */
@@ -109,7 +119,10 @@ static const uint32_t K[64] = {
 static void sha256_block(sha256_ctx *c, const unsigned char *p) {
     uint32_t w[64], a,b,cc,d,e,f,g,h,t1,t2;
     for (int i = 0; i < 16; i++)
-        w[i] = (p[i*4]<<24)|(p[i*4+1]<<16)|(p[i*4+2]<<8)|p[i*4+3];
+        w[i] = ((uint32_t)p[i*4] << 24) |
+               ((uint32_t)p[i*4+1] << 16) |
+               ((uint32_t)p[i*4+2] << 8) |
+               (uint32_t)p[i*4+3];
     for (int i = 16; i < 64; i++) {
         uint32_t s0 = ROR(w[i-15],7)^ROR(w[i-15],18)^(w[i-15]>>3);
         uint32_t s1 = ROR(w[i-2],17)^ROR(w[i-2],19)^(w[i-2]>>10);
@@ -146,14 +159,19 @@ static void sha256_update(sha256_ctx *c, const void *data, size_t n) {
 }
 static void sha256_hex(sha256_ctx *c, char out[65]) {
     static const char *hx = "0123456789abcdef";
-    unsigned char tail[72];
+    /* 56..63 buffered bytes need TWO final blocks.  The old 72-byte tail
+       overflowed exactly at those lengths and never hashed block two. */
+    unsigned char tail[128];
     size_t n = c->n;
+    size_t padded = n < 56 ? 64 : 128;
+    memset(tail, 0, padded);
     memcpy(tail, c->buf, n);
     tail[n++] = 0x80;
-    while (n % 64 != 56) tail[n++] = 0;
+    n = padded - 8;
     uint64_t bits = c->len * 8;
     for (int i = 7; i >= 0; i--) tail[n++] = (unsigned char)(bits >> (i*8));
-    sha256_block(c, tail);            /* handles one extra block max */
+    sha256_block(c, tail);
+    if (padded == 128) sha256_block(c, tail + 64);
     for (int i = 0; i < 8; i++)
         for (int j = 7; j >= 0; j--)
             out[i*8 + (7-j)] = hx[(c->h[i] >> (j*4)) & 0xF];
@@ -338,69 +356,206 @@ static int sbuf_printf(sbuf *b, const char *fmt, ...) {
     return sbuf_append(b, tmp, (size_t)n);
 }
 
-static int fs_diff(int fd) {
-    /* Walk the working directory; hash every file; report as created (the
-       dir is wiped before each exec, so everything there is new).
-       The whole event is ONE JSON line: the protocol is line-based. */
-    DIR *d = opendir(WORK_DIR);
-    if (!d) return 0;
-    struct dirent *e;
-    sbuf b;
-    if (sbuf_init(&b, 8192) != 0) { closedir(d); return -1; }
-    sbuf_puts(&b, "{\"event\":\"fs_diff\",\"created\":[");
-    int first = 1;
-    while ((e = readdir(d))) {
-        if (e->d_name[0] == '.') continue;
-        char path[512];
-        snprintf(path, sizeof path, "%s/%s", WORK_DIR, e->d_name);
-        FILE *fh = fopen(path, "rb");
-        if (!fh) continue;
-        sha256_ctx c; sha256_init(&c);
-        unsigned char buf[65536];
-        size_t n, total = 0;
-        while ((n = fread(buf, 1, sizeof buf, fh)) > 0) {
-            sha256_update(&c, buf, n); total += n;
+/* Append a JSON string, including correct escapes for quotes, controls and
+   invalid UTF-8 bytes (Linux file names are byte strings, not necessarily
+   UTF-8). Valid UTF-8 is preserved so the host recovers the original name. */
+static size_t valid_utf8_prefix(const unsigned char *s, size_t n) {
+    if (!n) return 0;
+    if (s[0] < 0x80) return 1;
+    if (s[0] >= 0xc2 && s[0] <= 0xdf && n >= 2 &&
+        (s[1] & 0xc0) == 0x80) return 2;
+    if (s[0] >= 0xe0 && s[0] <= 0xef && n >= 3 &&
+        (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80 &&
+        !(s[0] == 0xe0 && s[1] < 0xa0) &&
+        !(s[0] == 0xed && s[1] >= 0xa0)) return 3;
+    if (s[0] >= 0xf0 && s[0] <= 0xf4 && n >= 4 &&
+        (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80 &&
+        (s[3] & 0xc0) == 0x80 &&
+        !(s[0] == 0xf0 && s[1] < 0x90) &&
+        !(s[0] == 0xf4 && s[1] >= 0x90)) return 4;
+    return 0;
+}
+
+static int sbuf_json_string(sbuf *b, const char *text) {
+    const unsigned char *s = (const unsigned char *)text;
+    size_t n = strlen(text), i = 0;
+    if (sbuf_puts(b, "\"") != 0) return -1;
+    while (i < n) {
+        unsigned char c = s[i];
+        const char *escape = NULL;
+        if (c == '"') escape = "\\\"";
+        else if (c == '\\') escape = "\\\\";
+        else if (c == '\b') escape = "\\b";
+        else if (c == '\f') escape = "\\f";
+        else if (c == '\n') escape = "\\n";
+        else if (c == '\r') escape = "\\r";
+        else if (c == '\t') escape = "\\t";
+        if (escape) {
+            if (sbuf_puts(b, escape) != 0) return -1;
+            i++;
+        } else if (c < 0x20) {
+            if (sbuf_printf(b, "\\u%04x", (unsigned)c) != 0) return -1;
+            i++;
+        } else if (c < 0x80) {
+            if (sbuf_append(b, text + i, 1) != 0) return -1;
+            i++;
+        } else {
+            size_t valid = valid_utf8_prefix(s + i, n - i);
+            if (valid) {
+                if (sbuf_append(b, text + i, valid) != 0) return -1;
+                i += valid;
+            } else {
+                /* U+00XX is a deterministic, valid JSON representation for
+                   a non-UTF-8 name byte; it can never corrupt the framing. */
+                if (sbuf_printf(b, "\\u%04x", (unsigned)c) != 0) return -1;
+                i++;
+            }
         }
-        fclose(fh);
-        char hex[65]; sha256_hex(&c, hex);
-        sbuf_printf(&b, "%s{\"path\":\"%s\",\"size\":%ld,\"sha256\":\"%s\"}",
-                    first ? "" : ",", e->d_name, (long)total, hex);
-        first = 0;
     }
-    closedir(d);
-    sbuf_puts(&b, "]}");
-    sbuf_puts(&b, "\n");
-    int rc = write_all(fd, b.data, b.len);
+    return sbuf_puts(b, "\"");
+}
+
+static int fs_diff_walk(const char *root, const char *relative, sbuf *b,
+                        int *first, unsigned *count, unsigned depth) {
+    if (depth > 64 || *count > 10000) return -1;
+    char *dir_path = NULL;
+    if (!*relative) {
+        dir_path = strdup(root);
+    } else {
+        size_t n = strlen(root) + strlen(relative) + 2;
+        dir_path = malloc(n);
+        if (dir_path) snprintf(dir_path, n, "%s/%s", root, relative);
+    }
+    if (!dir_path) return -1;
+    DIR *d = opendir(dir_path);
+    free(dir_path);
+    if (!d) return -1;
+    int rc = -1;
+    struct dirent *e;
+    errno = 0;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        size_t rel_cap = strlen(relative) + strlen(e->d_name) + 2;
+        char *rel = malloc(rel_cap);
+        if (!rel) goto done;
+        if (*relative) snprintf(rel, rel_cap, "%s/%s", relative, e->d_name);
+        else snprintf(rel, rel_cap, "%s", e->d_name);
+        size_t path_cap = strlen(root) + strlen(rel) + 2;
+        char *path = malloc(path_cap);
+        if (!path) { free(rel); goto done; }
+        snprintf(path, path_cap, "%s/%s", root, rel);
+        struct stat st;
+        if (lstat(path, &st) != 0) { free(path); free(rel); goto done; }
+        if (S_ISDIR(st.st_mode)) {
+            free(path);
+            if (fs_diff_walk(root, rel, b, first, count, depth + 1) != 0) {
+                free(rel);
+                goto done;
+            }
+            free(rel);
+            errno = 0;
+            continue;
+        }
+        if (S_ISREG(st.st_mode)) {
+            if (++*count > 10000) { free(path); free(rel); goto done; }
+            int file = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+            free(path);
+            if (file < 0) { free(rel); goto done; }
+            sha256_ctx c;
+            sha256_init(&c);
+            unsigned char buf[65536];
+            unsigned long long total = 0;
+            for (;;) {
+                ssize_t got = read(file, buf, sizeof buf);
+                if (got > 0) {
+                    sha256_update(&c, buf, (size_t)got);
+                    total += (unsigned long long)got;
+                } else if (got == 0) {
+                    break;
+                } else if (errno != EINTR) {
+                    close(file);
+                    free(rel);
+                    goto done;
+                }
+            }
+            if (close(file) != 0) { free(rel); goto done; }
+            char hex[65];
+            sha256_hex(&c, hex);
+            if (sbuf_puts(b, *first ? "" : ",") != 0 ||
+                sbuf_puts(b, "{\"path\":") != 0 ||
+                sbuf_json_string(b, rel) != 0 ||
+                sbuf_printf(b, ",\"size\":%llu,\"sha256\":\"%s\"}",
+                            total, hex) != 0) {
+                free(rel);
+                goto done;
+            }
+            *first = 0;
+        } else {
+            free(path);
+        }
+        free(rel);
+        errno = 0;
+    }
+    if (errno != 0) goto done;
+    rc = 0;
+done:
+    if (closedir(d) != 0) rc = -1;
+    return rc;
+}
+
+static int fs_diff_root(int fd, const char *root) {
+    /* Everything below /work is new: recurse, include dotfiles, and emit one
+       strictly valid JSON line. Errors fail closed instead of silently
+       omitting files. */
+    sbuf b;
+    if (sbuf_init(&b, 8192) != 0) return -1;
+    int first = 1;
+    unsigned count = 0;
+    int rc = sbuf_puts(&b, "{\"event\":\"fs_diff\",\"created\":[");
+    if (rc == 0) rc = fs_diff_walk(root, "", &b, &first, &count, 0);
+    if (rc == 0) rc = sbuf_puts(&b, "]}\n");
+    if (rc == 0) rc = write_all(fd, b.data, b.len);
     free(b.data);
     return rc;
 }
 
-/* Best effort: the program must not be able to change the sandbox dir
-   (same guarantee as the read-only /sandbox of the bwrap backend, §8.3.1). */
-static void seal_sandbox(void) {
-    mount(SANDBOX_DIR, SANDBOX_DIR, NULL,
-          MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV, NULL);
+static int fs_diff(int fd) {
+    return fs_diff_root(fd, WORK_DIR);
+}
+
+/* The program must never turn /sandbox writable again. A remount error or a
+   missing ST_RDONLY verification aborts the exec (fail closed). */
+static int seal_sandbox(void) {
+    if (mount(SANDBOX_DIR, SANDBOX_DIR, NULL,
+              MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV, NULL) != 0)
+        return -1;
+    struct statvfs st;
+    return statvfs(SANDBOX_DIR, &st) == 0 && (st.f_flag & ST_RDONLY) ? 0 : -1;
 }
 
 /* Remove everything inside a directory (the mount point stays). */
 static int wipe_dir(const char *path) {
     DIR *d = opendir(path);
     if (!d) return -1;
+    int rc = 0;
     struct dirent *e;
     while ((e = readdir(d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        char p[1024];
-        snprintf(p, sizeof p, "%s/%s", path, e->d_name);
+        char p[4096];
+        if (snprintf(p, sizeof p, "%s/%s", path, e->d_name) >= (int)sizeof p) {
+            rc = -1;
+            continue;
+        }
         struct stat st;
-        if (lstat(p, &st) == 0 && S_ISDIR(st.st_mode)) {
-            wipe_dir(p);
-            rmdir(p);
-        } else {
-            unlink(p);
+        if (lstat(p, &st) != 0) { rc = -1; continue; }
+        if (S_ISDIR(st.st_mode)) {
+            if (wipe_dir(p) != 0 || rmdir(p) != 0) rc = -1;
+        } else if (unlink(p) != 0) {
+            rc = -1;
         }
     }
-    closedir(d);
-    return 0;
+    if (closedir(d) != 0) rc = -1;
+    return rc;
 }
 
 static int write_file(const char *path, const unsigned char *data, size_t n,
@@ -447,39 +602,95 @@ static void hide_dangerous_devices(void) {
         unlink(nodes[i]);
 }
 
-/* Drop the capabilities that would let the program create device nodes,
-   load modules or touch the kernel. PR_SET_NO_NEW_PRIVS stops it from
-   getting them back through a setuid binary. */
-static void drop_dangerous_caps(void) {
-    static const int drop[] = {
-        CAP_MKNOD, CAP_SYS_MODULE, CAP_SYS_RAWIO, CAP_SYS_PTRACE,
-        CAP_SYS_ADMIN, CAP_NET_ADMIN, CAP_NET_RAW,
-    };
-    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
-    for (size_t i = 0; i < sizeof drop / sizeof drop[0]; i++)
-        prctl(PR_CAPBSET_DROP, drop[i], 0, 0, 0);
+/* Close every inherited descriptor except stdin/stdout/stderr. close_range
+   is atomic from the payload's perspective; /proc and a bounded-by-the-
+   kernel NOFILE loop are fallbacks for older guest kernels. */
+static int close_payload_fds(void) {
+#ifdef SYS_close_range
+    if (syscall(SYS_close_range, 3u, ~0u, 0u) == 0) return 0;
+    if (errno != ENOSYS && errno != EINVAL && errno != EPERM) return -1;
+#endif
+    DIR *d = opendir("/proc/self/fd");
+    if (d) {
+        int directory_fd = dirfd(d);
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            char *end = NULL;
+            long fd = strtol(e->d_name, &end, 10);
+            if (end && !*end && fd >= 3 && fd != directory_fd)
+                close((int)fd);
+        }
+        return closedir(d);
+    }
+    long maximum = sysconf(_SC_OPEN_MAX);
+    if (maximum < 0) maximum = 65536;
+    for (long fd = 3; fd < maximum; fd++) close((int)fd);
+    return 0;
+}
+
+static int make_cloexec_pipe(int fds[2]) {
+    if (pipe2(fds, O_CLOEXEC) == 0) return 0;
+    if (errno != ENOSYS) return -1;
+    if (pipe(fds) != 0) return -1;
+    if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 ||
+        fcntl(fds[1], F_SETFD, FD_CLOEXEC) != 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
+    return 0;
+}
+
+static long long monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return -1;
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int set_rlimit_checked(int resource, rlim_t value) {
+    struct rlimit rl = {value, value}, verify;
+    if (setrlimit(resource, &rl) != 0) return -1;
+    return getrlimit(resource, &verify) == 0 &&
+           verify.rlim_cur == value && verify.rlim_max == value ? 0 : -1;
+}
+
+/* Remove the ENTIRE bounding/effective/permitted/inheritable capability
+   surface (including CAP_SYS_RESOURCE), then exec as nobody. Every step is
+   checked: inability to harden is a failed exec, never a degraded payload. */
+static int drop_privileges(void) {
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return -1;
+    for (int cap = 0; cap <= CAP_LAST_CAP; cap++) {
+        int present = prctl(PR_CAPBSET_READ, cap, 0, 0, 0);
+        if (present < 0) {
+            if (errno == EINVAL) break; /* first capability unknown to kernel */
+            return -1;
+        }
+        if (prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) != 0) return -1;
+    }
+    if (setgroups(0, NULL) != 0 || setresgid(SANDBOX_GID, SANDBOX_GID, SANDBOX_GID) != 0 ||
+        setresuid(SANDBOX_UID, SANDBOX_UID, SANDBOX_UID) != 0)
+        return -1;
+    if (getuid() != SANDBOX_UID || geteuid() != SANDBOX_UID ||
+        getgid() != SANDBOX_GID || getegid() != SANDBOX_GID)
+        return -1;
 
     struct __user_cap_header_struct hdr;
     struct __user_cap_data_struct data[2];
     memset(&hdr, 0, sizeof hdr);
+    memset(data, 0, sizeof data);
     hdr.version = _LINUX_CAPABILITY_VERSION_3;
     hdr.pid = 0;
-    memset(data, 0, sizeof data);
-    /* Read the current sets, then clear the dangerous bits. */
-    if (syscall(SYS_capget, &hdr, data) != 0) return;
-    for (size_t i = 0; i < sizeof drop / sizeof drop[0]; i++) {
-        int c = drop[i];
-        if (c < 32) {
-            data[0].effective &= ~(1ULL << c);
-            data[0].permitted &= ~(1ULL << c);
-            data[0].inheritable &= ~(1ULL << c);
-        } else {
-            data[1].effective &= ~(1ULL << (c - 32));
-            data[1].permitted &= ~(1ULL << (c - 32));
-            data[1].inheritable &= ~(1ULL << (c - 32));
-        }
+    if (syscall(SYS_capset, &hdr, data) != 0) return -1;
+    if (syscall(SYS_capget, &hdr, data) != 0) return -1;
+    for (size_t i = 0; i < 2; i++)
+        if (data[i].effective || data[i].permitted || data[i].inheritable)
+            return -1;
+    for (int cap = 0; cap <= CAP_LAST_CAP; cap++) {
+        int present = prctl(PR_CAPBSET_READ, cap, 0, 0, 0);
+        if (present < 0 && errno == EINVAL) break;
+        if (present != 0) return -1;
     }
-    syscall(SYS_capset, &hdr, data);
+    return 0;
 }
 
 /* One entry of the inputs blob. */
@@ -554,12 +765,37 @@ static int write_inputs(const char *b64, size_t b64len) {
     return rc;
 }
 
+static void child_fail(const char *what) {
+    dprintf(STDERR_FILENO, "agent: %s: %s\n", what, strerror(errno));
+    _exit(126);
+}
+
+static int forward_available(int pipe_fd, int conn, const char *stream,
+                             int *is_open) {
+    unsigned char buf[8192];
+    for (;;) {
+        ssize_t got = read(pipe_fd, buf, sizeof buf);
+        if (got > 0) {
+            if (send_data_event(conn, stream, buf, (size_t)got) != 0) return -1;
+            continue;
+        }
+        if (got == 0) {
+            close(pipe_fd);
+            *is_open = 0;
+            return 0;
+        }
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) return 0;
+        return -1;
+    }
+}
+
 static int handle_exec(int fd, const char *line) {
     long timeout_s = json_long(line, "timeout_s");
     long memory_mb = json_long(line, "memory_mb");
     long max_proc  = json_long(line, "max_processes");
+    long cpu_percent = json_long(line, "cpu_percent");
 
-    /* argv: NUL-packed base64 */
     const char *av = json_find(line, "argv_b64");
     char *argv_blob = NULL;
     long argv_len = 0;
@@ -571,7 +807,7 @@ static int handle_exec(int fd, const char *line) {
         argv_blob = malloc((size_t)argv_len + 1);
         if (!argv_blob) return -1;
         argv_len = b64_decode(av, (size_t)argv_len, (unsigned char *)argv_blob);
-        argv_blob[argv_len] = 0;   /* the decoded argv is NOT NUL-packed */
+        argv_blob[argv_len] = 0;
     }
     char *argv[MAX_ARGS] = {0};
     int argc = 0;
@@ -583,23 +819,28 @@ static int handle_exec(int fd, const char *line) {
     argv[argc] = NULL;
     if (argc == 0) { free(argv_blob); return -1; }
 
-    /* Program name: the base name of argv[0] (the host sends
-       /sandbox/<name>). The program itself lives in /sandbox. */
     const char *slash = strrchr(argv[0], '/');
     const char *prog_name = slash ? slash + 1 : argv[0];
     if (!name_is_safe(prog_name, strlen(prog_name))) {
-        fprintf(stderr, "agent: nome de programa inseguro\n");
+        send_event(fd, "{\"event\":\"error\",\"message\":\"unsafe program name\"}");
         free(argv_blob);
         return -1;
     }
     char prog_path[512];
-    snprintf(prog_path, sizeof prog_path, "%s/%s", SANDBOX_DIR, prog_name);
+    if (snprintf(prog_path, sizeof prog_path, "%s/%s", SANDBOX_DIR, prog_name) >=
+        (int)sizeof prog_path) {
+        free(argv_blob);
+        return -1;
+    }
     argv[0] = prog_path;
 
-    mkdir(SANDBOX_DIR, 0755);
-    mkdir(WORK_DIR, 0755);
+    if ((mkdir(SANDBOX_DIR, 0755) != 0 && errno != EEXIST) ||
+        (mkdir(WORK_DIR, 0755) != 0 && errno != EEXIST)) {
+        send_event(fd, "{\"event\":\"error\",\"message\":\"cannot create guest directories\"}");
+        free(argv_blob);
+        return -1;
+    }
 
-    /* Program bytes: over vsock, or from the read-only input disk. */
     const char *pb = NULL;
     size_t pbn = 0;
     int have_b64 = json_str_span(line, "program_b64", &pb, &pbn) == 0 && pbn > 0;
@@ -610,113 +851,194 @@ static int handle_exec(int fd, const char *line) {
         int w = write_file(prog_path, prog, (size_t)pn, 0755);
         free(prog);
         if (w != 0) {
-            fprintf(stderr, "agent: falha a escrever o programa em %s\n", prog_path);
+            send_event(fd, "{\"event\":\"error\",\"message\":\"cannot write program\"}");
             free(argv_blob);
             return -1;
         }
     } else {
         char on_disk[512];
-        snprintf(on_disk, sizeof on_disk, "/inputs/%s", prog_name);
-        if (access(on_disk, R_OK) != 0) {
-            fprintf(stderr, "agent: programa '%s' não encontrado\n", prog_name);
+        if (snprintf(on_disk, sizeof on_disk, "/inputs/%s", prog_name) >=
+            (int)sizeof on_disk || access(on_disk, R_OK) != 0) {
             send_event(fd, "{\"event\":\"error\",\"message\":\"program not found\"}");
             free(argv_blob);
             return -1;
         }
         if (copy_file(on_disk, prog_path) != 0) {
-            fprintf(stderr, "agent: falha a copiar o programa de %s\n", on_disk);
+            send_event(fd, "{\"event\":\"error\",\"message\":\"cannot copy program\"}");
             free(argv_blob);
             return -1;
         }
     }
 
-    /* Input files: over vsock (inputs_b64). */
     const char *ib = NULL;
     size_t ibn = 0;
-    if (json_str_span(line, "inputs_b64", &ib, &ibn) == 0 && ibn > 0) {
-        if (write_inputs(ib, ibn) != 0) {
-            fprintf(stderr, "agent: blob de entradas inválido\n");
-            send_event(fd, "{\"event\":\"error\",\"message\":\"invalid inputs blob\"}");
-            free(argv_blob);
-            return -1;
-        }
+    if (json_str_span(line, "inputs_b64", &ib, &ibn) == 0 && ibn > 0 &&
+        write_inputs(ib, ibn) != 0) {
+        send_event(fd, "{\"event\":\"error\",\"message\":\"invalid inputs blob\"}");
+        free(argv_blob);
+        return -1;
     }
 
-    /* Fresh working directory for a clean diff. */
-    wipe_dir(WORK_DIR);
-    mkdir(WORK_DIR, 0755);
-    seal_sandbox();
+    if (wipe_dir(WORK_DIR) != 0 || chmod(WORK_DIR, 0755) != 0 ||
+        chown(WORK_DIR, SANDBOX_UID, SANDBOX_GID) != 0) {
+        send_event(fd, "{\"event\":\"error\",\"message\":\"cannot prepare writable workdir\"}");
+        free(argv_blob);
+        return -1;
+    }
+    if (seal_sandbox() != 0) {
+        send_event(fd, "{\"event\":\"error\",\"message\":\"cannot seal sandbox read-only\"}");
+        free(argv_blob);
+        return -1;
+    }
 
-    int outp[2], errp[2];
-    if (pipe(outp) || pipe(errp)) { free(argv_blob); return -1; }
+    int outp[2] = {-1, -1}, errp[2] = {-1, -1};
+    if (make_cloexec_pipe(outp) != 0 || make_cloexec_pipe(errp) != 0) {
+        if (outp[0] >= 0) { close(outp[0]); close(outp[1]); }
+        free(argv_blob);
+        return -1;
+    }
 
     pid_t pid = fork();
-    if (pid == 0) {
-        /* child: rlimits then exec */
-        struct rlimit rl;
-        if (memory_mb > 0) {
-            rl.rlim_cur = rl.rlim_max = (rlim_t)memory_mb * 1024 * 1024;
-            setrlimit(RLIMIT_AS, &rl);
-        }
-        if (max_proc > 0) {
-            rl.rlim_cur = rl.rlim_max = (rlim_t)max_proc;
-            setrlimit(RLIMIT_NPROC, &rl);
-        }
-        if (timeout_s > 0) {
-            rl.rlim_cur = rl.rlim_max = (rlim_t)(timeout_s + 5);
-            setrlimit(RLIMIT_CPU, &rl);
-        }
-        rl.rlim_cur = rl.rlim_max = 1024;
-        setrlimit(RLIMIT_NOFILE, &rl);
-        dup2(outp[1], STDOUT_FILENO);
-        dup2(errp[1], STDERR_FILENO);
-        close(outp[0]); close(outp[1]);
-        close(errp[0]); close(errp[1]);
-        if (chdir(WORK_DIR) != 0) _exit(126);
-        drop_dangerous_caps();
-        execv(argv[0], argv);
-        _exit(127);
+    if (pid < 0) {
+        close(outp[0]); close(outp[1]); close(errp[0]); close(errp[1]);
+        free(argv_blob);
+        return -1;
     }
-    close(outp[1]); close(errp[1]);
-    free(argv_blob);
+    if (pid == 0) {
+        if (setpgid(0, 0) != 0) child_fail("setpgid");
+        if (dup2(outp[1], STDOUT_FILENO) < 0 || dup2(errp[1], STDERR_FILENO) < 0)
+            child_fail("dup2");
+        if (memory_mb > 0) {
+            const rlim_t mib = (rlim_t)1024 * 1024;
+            if ((rlim_t)memory_mb > RLIM_INFINITY / mib ||
+                set_rlimit_checked(RLIMIT_AS, (rlim_t)memory_mb * mib) != 0)
+                child_fail("RLIMIT_AS");
+        }
+        if (max_proc > 0 && set_rlimit_checked(RLIMIT_NPROC, (rlim_t)max_proc) != 0)
+            child_fail("RLIMIT_NPROC");
+        if (timeout_s > 0) {
+            __int128 budget = (__int128)timeout_s *
+                              (cpu_percent > 0 ? cpu_percent : 100);
+            unsigned long long cpu_s = (unsigned long long)((budget + 99) / 100);
+            unsigned long long ceiling = (unsigned long long)timeout_s + 5;
+            if (cpu_s < 1) cpu_s = 1;
+            if (cpu_s > ceiling) cpu_s = ceiling;
+            if (set_rlimit_checked(RLIMIT_CPU, (rlim_t)cpu_s) != 0)
+                child_fail("RLIMIT_CPU");
+        }
+        if (set_rlimit_checked(RLIMIT_NOFILE, 1024) != 0)
+            child_fail("RLIMIT_NOFILE");
+        if (chdir(WORK_DIR) != 0) child_fail("chdir /work");
+        if (drop_privileges() != 0) child_fail("drop all privileges");
+        /* This closes the listening socket, the connected vsock and both
+           original pipe ends. Only 0/1/2 survive into the payload. */
+        if (close_payload_fds() != 0) child_fail("close inherited descriptors");
+        execv(argv[0], argv);
+        child_fail("execv");
+    }
 
-    int status = 0;
-    unsigned char buf[8192];
-    ssize_t r;
-    /* simple drain loop: streams until both pipes close and child exits */
-    int out_open = 1, err_open = 1;
-    while (out_open || err_open) {
-        if (out_open) {
-            r = read(outp[0], buf, sizeof buf);
-            if (r > 0) send_data_event(fd, "stdout", buf, (size_t)r);
-            else if (r == 0) out_open = 0;
+    close(outp[1]);
+    close(errp[1]);
+    free(argv_blob);
+    if (fcntl(outp[0], F_SETFL, fcntl(outp[0], F_GETFL, 0) | O_NONBLOCK) != 0 ||
+        fcntl(errp[0], F_SETFL, fcntl(errp[0], F_GETFL, 0) | O_NONBLOCK) != 0) {
+        kill(-pid, SIGKILL);
+        kill(pid, SIGKILL);
+        int ignored;
+        while (waitpid(pid, &ignored, 0) < 0 && errno == EINTR) {}
+        close(outp[0]); close(errp[0]);
+        return -1;
+    }
+
+    int status = 0, child_done = 0, out_open = 1, err_open = 1;
+    int timed_out = 0, failed = 0;
+    long long started = monotonic_ms();
+    if (started < 0) failed = 1;
+    while (!failed && (!child_done || out_open || err_open)) {
+        if (!child_done) {
+            pid_t got = waitpid(pid, &status, WNOHANG);
+            if (got == pid) {
+                child_done = 1;
+                /* No orphaned payload process may survive the leader and keep
+                   writing /work while the diff is calculated. */
+                kill(-pid, SIGKILL);
+            } else if (got < 0 && errno != EINTR) {
+                failed = 1;
+                break;
+            }
         }
-        if (err_open) {
-            r = read(errp[0], buf, sizeof buf);
-            if (r > 0) send_data_event(fd, "stderr", buf, (size_t)r);
-            else if (r == 0) err_open = 0;
+        long long now = monotonic_ms();
+        if (now < 0) { failed = 1; break; }
+        if (timeout_s > 0 && now - started >= (long long)timeout_s * 1000) {
+            timed_out = 1;
+            kill(-pid, SIGKILL);
+            kill(pid, SIGKILL);
+            if (!child_done) {
+                while (waitpid(pid, &status, 0) < 0) {
+                    if (errno != EINTR) { failed = 1; break; }
+                }
+                child_done = 1;
+            }
         }
-        if (waitpid(pid, &status, WNOHANG) == pid) {
-            /* drain remaining output */
-            while ((r = read(outp[0], buf, sizeof buf)) > 0)
-                send_data_event(fd, "stdout", buf, (size_t)r);
-            while ((r = read(errp[0], buf, sizeof buf)) > 0)
-                send_data_event(fd, "stderr", buf, (size_t)r);
+
+        struct pollfd fds[2];
+        nfds_t count = 0;
+        if (out_open) fds[count++] = (struct pollfd){outp[0], POLLIN | POLLHUP | POLLERR, 0};
+        if (err_open) fds[count++] = (struct pollfd){errp[0], POLLIN | POLLHUP | POLLERR, 0};
+        int pr = poll(fds, count, 50);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            failed = 1;
             break;
         }
+        for (nfds_t i = 0; i < count; i++) {
+            if (!fds[i].revents) continue;
+            int is_out = out_open && fds[i].fd == outp[0];
+            if (forward_available(fds[i].fd, fd, is_out ? "stdout" : "stderr",
+                                  is_out ? &out_open : &err_open) != 0) {
+                failed = 1;
+                break;
+            }
+        }
     }
-    close(outp[0]); close(errp[0]);
 
-    long code = 0;
+    if (failed) {
+        kill(-pid, SIGKILL);
+        kill(pid, SIGKILL);
+        if (!child_done) {
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        }
+    }
+    if (out_open) close(outp[0]);
+    if (err_open) close(errp[0]);
+    if (failed) return -1;
+
+    long code;
+    int sig = 0;
     if (WIFEXITED(status)) code = WEXITSTATUS(status);
-    else if (WIFSIGNALED(status)) code = 128 + WTERMSIG(status);
-    char result[96];
-    snprintf(result, sizeof result, "{\"event\":\"result\",\"exit_code\":%ld}", code);
-    send_event(fd, result);
-    fs_diff(fd);
+    else if (WIFSIGNALED(status)) {
+        sig = WTERMSIG(status);
+        code = 128 + sig;
+    } else {
+        send_event(fd, "{\"event\":\"error\",\"message\":\"invalid child wait status\"}");
+        return -1;
+    }
+    char result[192];
+    snprintf(result, sizeof result,
+             "{\"event\":\"result\",\"exit_code\":%ld,\"signal\":%s%d,\"timed_out\":%s}",
+             code, sig ? "" : "null", sig, timed_out ? "true" : "false");
+    /* Avoid a malformed null0 when no signal was reported. */
+    if (!sig)
+        snprintf(result, sizeof result,
+                 "{\"event\":\"result\",\"exit_code\":%ld,\"signal\":null,\"timed_out\":%s}",
+                 code, timed_out ? "true" : "false");
+    if (send_event(fd, result) != 0) return -1;
+    if (fs_diff(fd) != 0) {
+        send_event(fd, "{\"event\":\"error\",\"message\":\"filesystem diff failed\"}");
+        return -1;
+    }
     return 0;
 }
-
 #ifndef AGENT_TEST
 /* Decode mode: parse an inputs blob and print "name<TAB>size" per entry.
    Used by the cross-implementation test (Python builds the blob, the agent
@@ -751,7 +1073,7 @@ static int decode_mode(const char *path) {
 int agent_main(void) {
     signal(SIGPIPE, SIG_IGN);
     hide_dangerous_devices();
-    int ls = socket(AF_VSOCK, SOCK_STREAM, 0);
+    int ls = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (ls < 0) { perror("vsock socket"); return 1; }
     struct sockaddr_vm addr;
     memset(&addr, 0, sizeof addr);
@@ -760,11 +1082,23 @@ int agent_main(void) {
     addr.svm_cid = VMADDR_CID_ANY;
     if (bind(ls, (struct sockaddr *)&addr, sizeof addr) < 0 || listen(ls, 1) < 0) {
         perror("vsock bind/listen");
+        close(ls);
         return 1;
     }
     for (;;) {
-        int conn = accept(ls, NULL, NULL);
-        if (conn < 0) continue;
+        int conn = accept4(ls, NULL, NULL, SOCK_CLOEXEC);
+        if (conn < 0 && (errno == ENOSYS || errno == EINVAL)) {
+            conn = accept(ls, NULL, NULL);
+            if (conn >= 0 && fcntl(conn, F_SETFD, FD_CLOEXEC) != 0) {
+                close(conn);
+                conn = -1;
+            }
+        }
+        if (conn < 0) {
+            if (errno == EINTR) continue;
+            close(ls);
+            return 1;
+        }
         char *line = read_line(conn);
         if (line) {
             if (json_find(line, "exec") || strstr(line, "\"cmd\":\"exec\""))
@@ -784,12 +1118,30 @@ int main(void) {
     unsigned char out[64];
     /* base64: "ola" -> "b2xh" */
     CHECK(b64_decode("b2xh", 4, out) == 3 && memcmp(out, "ola", 3) == 0);
-    /* sha256("abc") known vector */
+    /* FIPS boundary vectors: 56..63 and 120 bytes require two tail blocks.
+       The same deterministic bytes are also used by the real VM selftest. */
+    static const size_t sizes[] = {0, 3, 55, 56, 63, 64, 119, 120};
+    static const char *digests[] = {
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "b39fad1a1075f64570b3226d339ea818f9c66ecd2f1c59fd8b9c5a32b54c513f",
+        "2900465fcb533e05a158fd2b3be0e5e3b03740d83060aa3580e0d98a96bf2384",
+        "31454ff48ef36af2f08fd511bdc37d9d5855ac23e992e5ff5445cb6b7674a674",
+        "5f6401b96532c36de4e65beec0409b69b1d181864c8009b7a04f43e5d56350d1",
+        "94eb5de4943613fd048dc93393ab06877405faa39c11f53e9386083339833e7e",
+        "b0dc41b1a384e2f1203f0351b38fbeaafceef577ce1191d5bfc25da39f721eae",
+        "5df24dd802ac26132ce608dcb5f09841eef039ee0f152acf98d26d17fe4e88e6",
+    };
+    unsigned char data[120];
+    for (size_t i = 0; i < sizeof data; i++) data[i] = (unsigned char)(i * 37 + 11);
     sha256_ctx c; char hex[65];
-    sha256_init(&c);
-    sha256_update(&c, "abc", 3);
-    sha256_hex(&c, hex);
-    CHECK(strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        sha256_init(&c);
+        size_t split = sizes[i] / 2;
+        sha256_update(&c, data, split);
+        sha256_update(&c, data + split, sizes[i] - split);
+        sha256_hex(&c, hex);
+        CHECK(strcmp(hex, digests[i]) == 0);
+    }
     /* json helpers */
     const char *j = "{\"cmd\":\"exec\",\"argv_b64\":\"AAEC\",\"limits\":{\"memory_mb\":256}}";
     char v[32];
@@ -863,6 +1215,72 @@ int main(void) {
             close(fds[0]);
             int st;
             waitpid(pid, &st, 0);
+        }
+    }
+    /* Recursive fs diff: dotfiles, nested paths and JSON escaping. */
+    {
+        char root[] = "/tmp/sandboxlab-agent-test-XXXXXX";
+        if (mkdtemp(root)) {
+            char hidden[512], nested[512], quoted[512];
+            snprintf(hidden, sizeof hidden, "%s/.hidden", root);
+            snprintf(nested, sizeof nested, "%s/nested", root);
+            snprintf(quoted, sizeof quoted, "%s/nested/quo\"te\n.txt", root);
+            CHECK(write_file(hidden, (const unsigned char *)"abc", 3, 0644) == 0);
+            CHECK(mkdir(nested, 0755) == 0);
+            CHECK(write_file(quoted, (const unsigned char *)"x", 1, 0644) == 0);
+            static const size_t sizes[] = {0, 3, 55, 56, 63, 64, 119, 120};
+            unsigned char vector[120];
+            for (size_t i = 0; i < sizeof vector; i++)
+                vector[i] = (unsigned char)(i * 37 + 11);
+            for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+                char path[512];
+                snprintf(path, sizeof path, "%s/nested/sha256_%zu.bin",
+                         root, sizes[i]);
+                CHECK(write_file(path, vector, sizes[i], 0644) == 0);
+            }
+            int fds[2];
+            CHECK(make_cloexec_pipe(fds) == 0);
+            CHECK(fcntl(fds[0], F_GETFD) & FD_CLOEXEC);
+            CHECK(fs_diff_root(fds[1], root) == 0);
+            close(fds[1]);
+            char json[16384];
+            ssize_t got = read(fds[0], json, sizeof json - 1);
+            CHECK(got > 0);
+            if (got > 0) {
+                json[got] = 0;
+                CHECK(strstr(json, "\".hidden\"") != NULL);
+                CHECK(strstr(json, "nested/quo\\\"te\\n.txt") != NULL);
+                for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+                    char needle[128];
+                    snprintf(needle, sizeof needle,
+                             "\"nested/sha256_%zu.bin\"", sizes[i]);
+                    CHECK(strstr(json, needle) != NULL);
+                }
+                CHECK(strstr(json, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") != NULL);
+            }
+            close(fds[0]);
+            CHECK(wipe_dir(root) == 0);
+            CHECK(rmdir(root) == 0);
+        } else {
+            CHECK(0);
+        }
+    }
+    /* The pre-exec close routine leaves no inherited descriptor behind. */
+    {
+        int fds[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) == 0) {
+            pid_t pid = fork();
+            if (pid == 0) {
+                int ok = close_payload_fds() == 0 &&
+                         fcntl(fds[0], F_GETFD) < 0 && errno == EBADF &&
+                         fcntl(fds[1], F_GETFD) < 0 && errno == EBADF;
+                _exit(ok ? 0 : 1);
+            }
+            close(fds[0]); close(fds[1]);
+            int st = 0;
+            CHECK(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+        } else {
+            CHECK(0);
         }
     }
     if (!fail) printf("ALL OK\n");

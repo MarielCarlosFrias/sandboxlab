@@ -2,13 +2,11 @@
 
 import threading
 import time
-from pathlib import Path
 
 import pytest
 
 from sandboxlab.core import cancel as cancel_registry
-from sandboxlab.core.runlog import stderr_path, stdout_path, tail
-
+from sandboxlab.core.runlog import stdout_path, tail
 
 # --- the live log ---------------------------------------------------------
 
@@ -76,20 +74,29 @@ def test_report_has_a_replay_block(tmp_path, monkeypatch):
         isolation=ReportIsolation(level=1, backend="bwrap"),
     )
     ctx = RunContext(
-        run_id="r1", workdir=tmp_path,
-        sandbox_dir=tmp_path / "in", writable_dir=tmp_path / "work",
+        run_id="r1",
+        workdir=tmp_path,
+        sandbox_dir=tmp_path / "in",
+        writable_dir=tmp_path / "work",
     )
     ctx.extra["command"] = ["bwrap", "--unshare-all", "prog"]
     ctx.extra["program_argv"] = ["/sandbox/prog", "x"]
     raw = RawResult(
-        exit_code=0, signal=None, timed_out=False, stdout=b"ola", stderr=b"",
+        exit_code=0,
+        signal=None,
+        timed_out=False,
+        stdout=b"ola",
+        stderr=b"",
         wall_time_ms=10,
     )
     from sandboxlab.core.models import RunRequest
 
     report = finish_report(
-        report, raw, RunRequest(binary=binary, args=["x"]),
-        Profile(name="strict"), ctx,
+        report,
+        raw,
+        RunRequest(binary=binary, args=["x"]),
+        Profile(name="strict"),
+        ctx,
     )
     assert report.replay is not None
     assert report.replay.binary_sha256
@@ -106,13 +113,11 @@ def test_report_has_a_replay_block(tmp_path, monkeypatch):
 @pytest.mark.needs_bwrap
 def test_the_output_is_written_to_the_live_log(tmp_path, monkeypatch):
     """While the program runs, the log file already has the output."""
-    import subprocess
-    import time
 
     from sandboxlab.backends.base import RunContext
     from sandboxlab.backends.bwrap import BwrapBackend
-    from sandboxlab.core.models import Capabilities, Profile, RunRequest
     from sandboxlab.core import runlog
+    from sandboxlab.core.models import Capabilities, Profile, RunRequest
 
     monkeypatch.setattr(runlog, "runs_dir", lambda: tmp_path)
     prog = tmp_path / "falar.py"
@@ -121,8 +126,10 @@ def test_the_output_is_written_to_the_live_log(tmp_path, monkeypatch):
         "print('linha 2', flush=True)\n"
     )
     ctx = RunContext(
-        run_id="run-live", workdir=tmp_path,
-        sandbox_dir=tmp_path / "in", writable_dir=tmp_path / "work",
+        run_id="runlive",
+        workdir=tmp_path,
+        sandbox_dir=tmp_path / "in",
+        writable_dir=tmp_path / "work",
     )
     ctx.sandbox_dir.mkdir(exist_ok=True)
     ctx.writable_dir.mkdir(exist_ok=True)
@@ -130,22 +137,18 @@ def test_the_output_is_written_to_the_live_log(tmp_path, monkeypatch):
     staged = ctx.sandbox_dir / prog.name
     staged.write_text(prog.read_text(), encoding="utf-8")
     staged.chmod(0o755)
-    ctx.extra["program_argv"] = [
-        "/usr/bin/python3", f"/sandbox/{prog.name}"
-    ]
+    ctx.extra["program_argv"] = ["/usr/bin/python3", f"/sandbox/{prog.name}"]
     backend = BwrapBackend()
     req = RunRequest(binary=prog, timeout_s=20)
     profile = Profile(name="strict")
     caps = Capabilities(platform="linux", bwrap=True, bwrap_works=True)
-
-    import threading
 
     seen: list[str] = []
 
     def _watch():
         deadline = time.time() + 10
         while time.time() < deadline:
-            text, _ = tail(stdout_path("run-live"))
+            text, _ = tail(stdout_path("runlive"))
             if text:
                 seen.append(text)
                 return
@@ -160,14 +163,18 @@ def test_the_output_is_written_to_the_live_log(tmp_path, monkeypatch):
     # the log was readable WHILE the program was running
     assert any("linha 1" in s for s in seen), seen
     # and the file holds everything at the end
-    assert "linha 2" in stdout_path("run-live").read_text()
+    assert "linha 2" in stdout_path("runlive").read_text()
 
 
 def test_detail_levels_change_the_report(tmp_path, monkeypatch):
     """§2.1.5: brief drops output/lists; full keeps everything and says so."""
-    from sandboxlab.backends.base import RunContext, RawResult
+    from sandboxlab.backends.base import RawResult, RunContext
     from sandboxlab.core.models import (
-        NetworkMode, Profile, Report, ReportIsolation, ReportRequest,
+        NetworkMode,
+        Profile,
+        Report,
+        ReportIsolation,
+        ReportRequest,
         RunRequest,
     )
     from sandboxlab.report import builder
@@ -176,22 +183,31 @@ def test_detail_levels_change_the_report(tmp_path, monkeypatch):
 
     def build(detail):
         report = Report(
-            run_id="d1", started_at="2026-01-01T00:00:00+00:00",
+            run_id="d1",
+            started_at="2026-01-01T00:00:00+00:00",
             request=ReportRequest(binary="/x/p", args=[], profile="strict"),
             isolation=ReportIsolation(level=1, backend="bwrap"),
         )
         raw = RawResult(
-            exit_code=0, signal=None, timed_out=False,
-            stdout=b"saida", stderr=b"err", wall_time_ms=5,
+            exit_code=0,
+            signal=None,
+            timed_out=False,
+            stdout=b"saida",
+            stderr=b"err",
+            wall_time_ms=5,
         )
         ctx = RunContext(
-            run_id="d1", workdir=tmp_path, sandbox_dir=tmp_path,
+            run_id="d1",
+            workdir=tmp_path,
+            sandbox_dir=tmp_path,
             writable_dir=tmp_path,
         )
         return builder.finish_report(
-            report, raw,
+            report,
+            raw,
             RunRequest(binary="/x/p", detail=detail),
-            Profile(name="strict", network=NetworkMode.NONE), ctx,
+            Profile(name="strict", network=NetworkMode.NONE),
+            ctx,
         )
 
     brief = build("brief")
@@ -203,5 +219,4 @@ def test_detail_levels_change_the_report(tmp_path, monkeypatch):
     full = build("full")
     assert full.output.stdout == "saida"
     assert any("detail=full" in w for w in full.warnings)
-    assert any("syscalls não observadas" in m
-               for m in full.monitors_unavailable)
+    assert any("syscalls não observadas" in m for m in full.monitors_unavailable)

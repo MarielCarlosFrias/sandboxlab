@@ -32,7 +32,8 @@ def _vm_dir() -> Path:
     except OSError as exc:
         typer.secho(
             f"Não consegui criar a pasta da VM {d}: {exc}",
-            fg=typer.colors.RED, err=True,
+            fg=typer.colors.RED,
+            err=True,
         )
         raise typer.Exit(code=4)
     return d
@@ -94,9 +95,7 @@ def _safe_extract(tar_bytes: bytes, dest: Path) -> None:
                 continue
             name = Path(member.name)
             if name.is_absolute() or ".." in name.parts:
-                raise typer.BadParameter(
-                    f"Arquivo com caminho inseguro: {member.name}"
-                )
+                raise typer.BadParameter(f"Arquivo com caminho inseguro: {member.name}")
         tar.extractall(dest, filter="data")
 
 
@@ -141,7 +140,8 @@ def _fetch_and_install(url: str, version: str, confirm_fn) -> None:
         shutil.rmtree(vdir, ignore_errors=True)
         typer.secho(
             "SHA-256 NÃO corresponde — imagem rejeitada e apagada.",
-            fg=typer.colors.RED, err=True,
+            fg=typer.colors.RED,
+            err=True,
         )
         raise typer.Exit(code=4)
 
@@ -152,7 +152,8 @@ def _fetch_and_install(url: str, version: str, confirm_fn) -> None:
         shutil.rmtree(vdir, ignore_errors=True)
         typer.secho(
             f"Imagem inválida: faltam {', '.join(missing)}.",
-            fg=typer.colors.RED, err=True,
+            fg=typer.colors.RED,
+            err=True,
         )
         raise typer.Exit(code=4)
     (vdir / "image.json").write_text(
@@ -169,12 +170,14 @@ def _confirm(message: str) -> bool:
 @vm_app.command("install")
 def install(
     from_local: bool = typer.Option(
-        False, "--from-local",
+        False,
+        "--from-local",
         help="Constrói a imagem com recursos LOCAIS (kernel do host + "
         "busybox + gcc). Nada é descarregado.",
     ),
     kernel: str = typer.Option(
-        "", "--kernel",
+        "",
+        "--kernel",
         help="Kernel do guest (bzImage) a usar em vez do kernel do host.",
     ),
 ) -> None:
@@ -194,11 +197,14 @@ def install(
                 raise typer.Exit(code=3)
         try:
             dest = build_local_image(kernel=kernel_path)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- fronteira CLI devolve erro/exit code
             message = getattr(exc, "message", str(exc))
             code = getattr(exc, "exit_code", 3)
-            typer.secho(f"Falha a construir a imagem local: {message}",
-                        fg=typer.colors.RED, err=True)
+            typer.secho(
+                f"Falha a construir a imagem local: {message}",
+                fg=typer.colors.RED,
+                err=True,
+            )
             raise typer.Exit(code=code)
         typer.secho(f"Imagem local instalada em {dest}", fg=typer.colors.GREEN)
         return
@@ -228,11 +234,13 @@ def install(
 @vm_app.command("selftest")
 def selftest(
     no_build: bool = typer.Option(
-        False, "--no-build",
+        False,
+        "--no-build",
         help="Não construir a imagem se não estiver instalada.",
     ),
     kernel: str = typer.Option(
-        "", "--kernel",
+        "",
+        "--kernel",
         help="Kernel do guest a usar na imagem local (opcional).",
     ),
 ) -> None:
@@ -252,13 +260,17 @@ def selftest(
 
     from ..core.config import vm_dir
 
-    images = [p for p in vm_dir().iterdir() if (p / "image.json").is_file()] \
-        if vm_dir().is_dir() else []
+    images = (
+        [p for p in vm_dir().iterdir() if (p / "image.json").is_file()]
+        if vm_dir().is_dir()
+        else []
+    )
     if not images:
         if no_build:
             typer.secho(
                 "Nenhuma imagem instalada e --no-build foi pedido.",
-                fg=typer.colors.RED, err=True,
+                fg=typer.colors.RED,
+                err=True,
             )
             raise typer.Exit(code=3)
         typer.echo("A construir a imagem local (compila o agente; ~10 s) …")
@@ -267,10 +279,13 @@ def selftest(
         kernel_path = _Path(kernel).expanduser() if kernel else None
         try:
             build_local_image(kernel=kernel_path)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- fronteira CLI devolve erro/exit code
             message = getattr(exc, "message", str(exc))
-            typer.secho(f"Falha a construir a imagem local: {message}",
-                        fg=typer.colors.RED, err=True)
+            typer.secho(
+                f"Falha a construir a imagem local: {message}",
+                fg=typer.colors.RED,
+                err=True,
+            )
             raise typer.Exit(code=getattr(exc, "exit_code", 3))
 
     from ..probe import get_capabilities
@@ -285,10 +300,11 @@ def selftest(
         )
     try:
         result = run_selftest(caps)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 -- fronteira CLI devolve erro/exit code
         message = getattr(exc, "message", str(exc))
-        typer.secho(f"Falha no auto-teste da microVM: {message}",
-                    fg=typer.colors.RED, err=True)
+        typer.secho(
+            f"Falha no auto-teste da microVM: {message}", fg=typer.colors.RED, err=True
+        )
         raise typer.Exit(code=getattr(exc, "exit_code", 4))
 
     typer.echo(f"imagem: {result.image_version}  arranque: {result.boot_ms} ms")
@@ -302,9 +318,7 @@ def selftest(
             "microVM OK: o isolamento verificado está de pé.", fg=typer.colors.GREEN
         )
         raise typer.Exit(code=0)
-    typer.secho(
-        "microVM FALHOU: ver as linhas acima.", fg=typer.colors.RED, err=True
-    )
+    typer.secho("microVM FALHOU: ver as linhas acima.", fg=typer.colors.RED, err=True)
     raise typer.Exit(code=4)
 
 

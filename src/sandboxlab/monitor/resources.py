@@ -10,6 +10,7 @@ import os
 import threading
 import time
 from pathlib import Path
+from typing import Self
 
 _CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 _PAGE_MB = (
@@ -73,7 +74,7 @@ class ResourceSampler:
         self.peak_memory_mb = 0.0
         self.cpu_time_ms = 0
         self.max_processes = 0
-        self.oom_kills = 0          # from cgroup memory.events (spec §8.3.5)
+        self.oom_kills = 0  # from cgroup memory.events (spec §8.3.5)
         self._cgroup: Path | None = None
 
     def _find_cgroup(self) -> None:
@@ -97,7 +98,7 @@ class ResourceSampler:
         except (OSError, ValueError):
             pass
 
-    def __enter__(self) -> ResourceSampler:
+    def __enter__(self) -> Self:
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
         return self

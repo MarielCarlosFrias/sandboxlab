@@ -27,8 +27,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSlider,
-    QSplitter,
     QSpinBox,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -152,7 +152,7 @@ class MainWindow(QMainWindow):
         form.addRow("Timeout (0 = do perfil):", self.timeout_spin)
 
         self.memory_slider = QSlider(Qt.Horizontal)
-        self.memory_slider.setRange(0, 4096)   # 0 = adaptativa (§8)
+        self.memory_slider.setRange(0, 4096)  # 0 = adaptativa (§8)
         self.memory_slider.setToolTip(
             "0 = adaptativa (25% da RAM livre). Um jogo pode precisar de "
             "mais: se o relatório disser 'esgotou a memória', sobe isto."
@@ -169,9 +169,7 @@ class MainWindow(QMainWindow):
         self.cpu_slider.setRange(10, 100)
         self.cpu_slider.setValue(50)
         self.cpu_label = QLabel()
-        self.cpu_slider.valueChanged.connect(
-            lambda v: self.cpu_label.setText(f"{v}%")
-        )
+        self.cpu_slider.valueChanged.connect(lambda v: self.cpu_label.setText(f"{v}%"))
         cpu_row = QHBoxLayout()
         cpu_row.addWidget(self.cpu_slider)
         cpu_row.addWidget(self.cpu_label)
@@ -231,9 +229,7 @@ class MainWindow(QMainWindow):
     # --- pickers ---------------------------------------------------------
     def _pick_bundle(self) -> None:
         """Choose a FOLDER: the whole program is staged read-only."""
-        path = QFileDialog.getExistingDirectory(
-            self, "Escolher a pasta do programa"
-        )
+        path = QFileDialog.getExistingDirectory(self, "Escolher a pasta do programa")
         if path:
             self.binary_edit.setText(path)
             self.entrypoint_edit.setFocus()
@@ -242,8 +238,9 @@ class MainWindow(QMainWindow):
         paths, _ = QFileDialog.getOpenFileNames(
             self, "Ficheiros de entrada para o programa"
         )
-        existing = {self.inputs_list.item(i).text()
-                    for i in range(self.inputs_list.count())}
+        existing = {
+            self.inputs_list.item(i).text() for i in range(self.inputs_list.count())
+        }
         for path in paths:
             if path not in existing:
                 self.inputs_list.addItem(path)
@@ -253,15 +250,25 @@ class MainWindow(QMainWindow):
             self.inputs_list.takeItem(self.inputs_list.row(item))
 
     def _load_profiles(self) -> None:
+        from ..core.settings import Settings
         from ..profiles.loader import load_profiles
 
         self.profile_combo.clear()
         try:
             profiles = load_profiles()
-        except Exception:
-            profiles = {}
+            default_profile = Settings.load().default_profile
+        except Exception as exc:  # noqa: BLE001 -- UI apresenta o erro sem terminar
+            self.run_button.setEnabled(False)
+            self.statusBar().showMessage(
+                f"Não consegui carregar perfis/definições: {exc}"
+            )
+            return
         for name in sorted(profiles):
             self.profile_combo.addItem(name)
+        selected = default_profile if default_profile in profiles else "strict"
+        if selected in profiles:
+            self.profile_combo.setCurrentText(selected)
+        self.run_button.setEnabled(True)
 
     def _pick_binary(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Escolher programa")
@@ -321,25 +328,24 @@ class MainWindow(QMainWindow):
             self.run_status.setText(f"Argumentos inválidos: {exc}")
             return
         input_files = [
-            self.inputs_list.item(i).text()
-            for i in range(self.inputs_list.count())
+            self.inputs_list.item(i).text() for i in range(self.inputs_list.count())
         ]
 
-        req_kwargs = dict(
-            binary=binary,
-            args=args,
-            profile=self.profile_combo.currentText() or "strict",
+        req_kwargs = {
+            "binary": binary,
+            "args": args,
+            "profile": self.profile_combo.currentText() or None,
             # 0 = "o perfil decide": the request carries None (D37).
-            timeout_s=(self.timeout_spin.value() or None),
-            memory_mb=self.memory_slider.value() or None,  # 0 = adaptativa
-            cpu_percent=self.cpu_slider.value(),
-            keep=self.keep_check.isChecked(),
-            allow_weak_isolation=self.weak_check.isChecked(),
-            input_files=input_files,
-            monitor_syscalls=self.monitor_check.isChecked(),
-            share_display=self.display_check.isChecked(),
-            share_audio=self.audio_check.isChecked(),
-        )
+            "timeout_s": (self.timeout_spin.value() or None),
+            "memory_mb": self.memory_slider.value() or None,  # 0 = adaptativa
+            "cpu_percent": self.cpu_slider.value(),
+            "keep": self.keep_check.isChecked(),
+            "allow_weak_isolation": self.weak_check.isChecked(),
+            "input_files": input_files,
+            "monitor_syscalls": self.monitor_check.isChecked(),
+            "share_display": self.display_check.isChecked(),
+            "share_audio": self.audio_check.isChecked(),
+        }
         timeout = self.timeout_spin.value()
         if timeout:
             req_kwargs["timeout_s"] = timeout
@@ -376,14 +382,15 @@ class MainWindow(QMainWindow):
         # A previous thread must never be orphaned (double-click, or a new
         # run after a cancelled one): stop it deterministically first.
         previous = getattr(self, "_run_thread_before", None)
-        if previous is not None and previous is not self._run_thread:
-            if previous.isRunning():
-                previous.quit()
-                previous.wait(3000)
+        if (
+            previous is not None
+            and previous is not self._run_thread
+            and previous.isRunning()
+        ):
+            previous.quit()
+            previous.wait(3000)
         self._run_thread_before = self._run_thread
-        self._run_worker = RunWorker(
-            RunRequest(**req_kwargs), run_id=self._run_id
-        )
+        self._run_worker = RunWorker(RunRequest(**req_kwargs), run_id=self._run_id)
         self._run_worker.moveToThread(self._run_thread)
         self._run_thread.started.connect(self._run_worker.run)
         self._run_worker.finished_report.connect(self._on_report)
@@ -406,7 +413,7 @@ class MainWindow(QMainWindow):
         if log_timer is not None:
             log_timer.stop()
         try:
-            self._follow_log()   # the last lines
+            self._follow_log()  # the last lines
         except OSError:
             # read-only/absent data dir: nothing to follow — never crash
             pass
@@ -419,8 +426,7 @@ class MainWindow(QMainWindow):
         chosen = self.timeout_spin.value()
         limit = f"{chosen} s" if chosen else "do perfil"
         self.run_status.setText(
-            f"A executar no sandbox… {self._elapsed_s:.0f} s "
-            f"(timeout {limit})"
+            f"A executar no sandbox… {self._elapsed_s:.0f} s (timeout {limit})"
         )
 
     def _follow_log(self) -> None:
@@ -561,7 +567,9 @@ class MainWindow(QMainWindow):
             indent=2,
         )
         QApplication.clipboard().setText(data)
-        self.statusBar().showMessage("Relatório JSON copiado para a área de transferência", 4000)
+        self.statusBar().showMessage(
+            "Relatório JSON copiado para a área de transferência", 4000
+        )
 
     def _show_report(self, r) -> None:
         res = r.result
@@ -576,19 +584,16 @@ class MainWindow(QMainWindow):
         risk = r.risk.level.value
         lines = [
             f"Execução {r.run_id} — {r.duration_ms} ms — resultado: {outcome}",
-            f"Isolamento: nível {r.isolation.level} ({r.isolation.backend}) — "
-            f"risco heurístico: {_RISK_PT.get(risk, risk)}",
+            (
+                f"Isolamento: nível {r.isolation.level} ({r.isolation.backend}) — "
+                f"risco heurístico: {_RISK_PT.get(risk, risk)}"
+            ),
         ]
-        self._set_summary(lines[0], lines[1],
-                          _RISK_COLORS.get(risk, QColor("#424242")))
+        self._set_summary(lines[0], lines[1], _RISK_COLORS.get(risk, QColor("#424242")))
         for reason in r.risk.reasons:
-            self.summary_label.setText(
-                self.summary_label.text() + f"\n  • {reason}"
-            )
+            self.summary_label.setText(self.summary_label.text() + f"\n  • {reason}")
         for warning in r.warnings:
-            self.summary_label.setText(
-                self.summary_label.text() + f"\n  ⚠ {warning}"
-            )
+            self.summary_label.setText(self.summary_label.text() + f"\n  ⚠ {warning}")
         if r.monitors_unavailable:
             self.summary_label.setText(
                 self.summary_label.text()
@@ -607,9 +612,7 @@ class MainWindow(QMainWindow):
             top = QTreeWidgetItem([title, ""])
             self.files_tree.addTopLevelItem(top)
             for f in entries:
-                item = QTreeWidgetItem(
-                    [f.path, f"{f.size_bytes / 1024:.1f} KB"]
-                )
+                item = QTreeWidgetItem([f.path, f"{f.size_bytes / 1024:.1f} KB"])
                 item.setToolTip(0, f"sha256: {f.sha256}")
                 top.addChild(item)
         if r.files.deleted:
@@ -618,9 +621,7 @@ class MainWindow(QMainWindow):
             for path in r.files.deleted:
                 top.addChild(QTreeWidgetItem([path, ""]))
         if r.files.truncated:
-            self.files_tree.addTopLevelItem(
-                QTreeWidgetItem(["… lista truncada", ""])
-            )
+            self.files_tree.addTopLevelItem(QTreeWidgetItem(["… lista truncada", ""]))
         self.files_tree.expandAll()
 
         self.accessed_table.setRowCount(0)
@@ -631,13 +632,15 @@ class MainWindow(QMainWindow):
         if r.files_accessed_truncated:
             self.accessed_table.insertRow(self.accessed_table.rowCount())
             self.accessed_table.setItem(
-                self.accessed_table.rowCount() - 1, 0,
+                self.accessed_table.rowCount() - 1,
+                0,
                 QTableWidgetItem("… lista truncada"),
             )
         if not r.files_accessed:
             self.accessed_table.insertRow(0)
             self.accessed_table.setItem(
-                0, 0,
+                0,
+                0,
                 QTableWidgetItem(
                     "(sem dados — ativa 'Observar syscalls e ficheiros usados')"
                 ),
@@ -669,9 +672,7 @@ class MainWindow(QMainWindow):
         self.stdout_text.setPlainText(r.output.stdout)
         self.stderr_text.setPlainText(r.output.stderr)
         if r.output.truncated:
-            self.stderr_text.appendPlainText(
-                "\n[saída truncada pelo limite do perfil]"
-            )
+            self.stderr_text.appendPlainText("\n[saída truncada pelo limite do perfil]")
 
     def _set_summary(self, line1: str, line2: str, color: QColor) -> None:
         self.summary_label.setText(f"{line1}\n{line2}")
@@ -703,9 +704,7 @@ class MainWindow(QMainWindow):
         self.history_table.setSelectionBehavior(
             QTableWidget.SelectionBehavior.SelectRows
         )
-        self.history_table.setEditTriggers(
-            QTableWidget.EditTrigger.NoEditTriggers
-        )
+        self.history_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         layout.addWidget(self.history_table)
         return w
 
@@ -740,7 +739,7 @@ class MainWindow(QMainWindow):
         run_id = self.history_table.item(row, 0).text()
         try:
             report = load_report(run_id)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- UI apresenta o erro sem terminar
             self.run_status.setText(f"Erro ao abrir {run_id}: {exc}")
             return
         self._last_report = report
@@ -761,12 +760,8 @@ class MainWindow(QMainWindow):
 
         self.probe_table = QTableWidget(0, 2)
         self.probe_table.setHorizontalHeaderLabels(["Capacidade", "Valor"])
-        self.probe_table.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.Stretch
-        )
-        self.probe_table.setEditTriggers(
-            QTableWidget.EditTrigger.NoEditTriggers
-        )
+        self.probe_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.probe_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         layout.addWidget(self.probe_table, stretch=2)
 
         refresh = QPushButton("Re-sondar (ignora a cache)")
@@ -823,9 +818,14 @@ class MainWindow(QMainWindow):
     # --- settings --------------------------------------------------------
     def _fill_settings_table(self) -> None:
         """Show the effective settings (the user can edit them)."""
-        from ..core.settings import Settings, settings_help
+        from ..core.settings import Settings, SettingsError, settings_help
 
-        current = Settings.load()
+        try:
+            current = Settings.load()
+        except SettingsError as exc:
+            self.settings_table.setRowCount(0)
+            self.statusBar().showMessage(f"Definição inválida: {exc}")
+            return
         self.settings_table.setRowCount(0)
         for key, description, default in settings_help():
             row = self.settings_table.rowCount()
@@ -847,21 +847,20 @@ class MainWindow(QMainWindow):
                 continue
             values[key_item.text()] = value_item.text()
         try:
-            current = Settings.load().with_overrides(values)
+            current = Settings.load().with_changes(values)
             current.save()
         except SettingsError as exc:
             self.statusBar().showMessage(f"Definição inválida: {exc}", 6000)
             return
         self._fill_settings_table()
-        self.statusBar().showMessage(
-            f"Definições guardadas em {Settings.path()}", 5000
-        )
+        self.statusBar().showMessage(f"Definições guardadas em {Settings.path()}", 5000)
 
     def _reset_settings(self) -> None:
         from ..core.settings import Settings
 
         Settings.defaults().save()
         self._fill_settings_table()
+        self._load_profiles()
         self.statusBar().showMessage("Definições repostas", 4000)
 
     def _fill_probe_table(self, caps) -> None:
@@ -875,7 +874,7 @@ class MainWindow(QMainWindow):
             self.probe_table.setItem(row, 1, QTableWidgetItem(mark))
 
     # ------------------------------------------------------------------ #
-    def closeEvent(self, event) -> None:  # noqa: N802 (Qt naming)
+    def closeEvent(self, event) -> None:
         """Stop workers deterministically before closing.
 
         `quit()` only stops a thread's event loop — the call itself is

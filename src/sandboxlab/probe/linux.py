@@ -19,6 +19,7 @@ def _run_quiet(cmd: list[str], timeout: int = _BWRAP_TEST_TIMEOUT) -> int:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=timeout,
+            check=False,
         ).returncode
     except (OSError, subprocess.TimeoutExpired):
         return -1
@@ -40,8 +41,17 @@ def _probe_bwrap_works() -> bool:
         return False
     return (
         _run_quiet(
-            ["bwrap", "--unshare-all", "--ro-bind", "/", "/", "--tmpfs", "/tmp",
-             "--", "true"]
+            [
+                "bwrap",
+                "--unshare-all",
+                "--ro-bind",
+                "/",
+                "/",
+                "--tmpfs",
+                "/tmp",
+                "--",
+                "true",
+            ]
         )
         == 0
     )
@@ -69,18 +79,41 @@ def _probe_bwrap_overlay_works(binary: str | None = None) -> bool:
         return (
             _run_quiet(
                 [
-                    binary, "--unshare-all",
-                    "--overlay-src", str(root / "lower"),
-                    "--overlay", str(root / "upper"), str(root / "work"),
+                    binary,
+                    "--unshare-all",
+                    "--overlay-src",
+                    str(root / "lower"),
+                    "--overlay",
+                    str(root / "upper"),
+                    str(root / "work"),
                     "/mnt",
-                    "--ro-bind", "/usr", "/usr",
-                    "--symlink", "usr/bin", "/bin",
-                    "--symlink", "usr/lib", "/lib",
-                    "--symlink", "usr/lib64", "/lib64",
-                    "--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache",
-                    "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
-                    "--chdir", "/mnt",
-                    "--", "/bin/sh", "-c", "cat f.txt",
+                    "--ro-bind",
+                    "/usr",
+                    "/usr",
+                    "--symlink",
+                    "usr/bin",
+                    "/bin",
+                    "--symlink",
+                    "usr/lib",
+                    "/lib",
+                    "--symlink",
+                    "usr/lib64",
+                    "/lib64",
+                    "--ro-bind-try",
+                    "/etc/ld.so.cache",
+                    "/etc/ld.so.cache",
+                    "--proc",
+                    "/proc",
+                    "--dev",
+                    "/dev",
+                    "--tmpfs",
+                    "/tmp",
+                    "--chdir",
+                    "/mnt",
+                    "--",
+                    "/bin/sh",
+                    "-c",
+                    "cat f.txt",
                 ]
             )
             == 0
@@ -106,8 +139,9 @@ def _probe_bwrap_overlay_unprivileged() -> bool:
         copy = Path(tmp) / "bwrap"
         try:
             _shutil.copy2(system, copy)
-            copy.chmod(stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP
-                       | stat.S_IROTH | stat.S_IXOTH)
+            copy.chmod(
+                stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
+            )
         except OSError:
             return False
         if copy.stat().st_mode & stat.S_ISUID:
@@ -120,17 +154,13 @@ def _probe_cgroups_v2() -> bool:
     cgroupfs = Path("/sys/fs/cgroup")
     if not (cgroupfs / "cgroup.controllers").is_file():
         return False
-    if not (cgroupfs / "user.slice").is_dir():
-        return False
-    return True
+    return (cgroupfs / "user.slice").is_dir()
 
 
 def _probe_systemd_run_user() -> bool:
     if shutil.which("systemd-run") is None:
         return False
-    return (
-        _run_quiet(["systemd-run", "--user", "--scope", "--quiet", "true"]) == 0
-    )
+    return _run_quiet(["systemd-run", "--user", "--scope", "--quiet", "true"]) == 0
 
 
 def _meminfo() -> tuple[int, int]:
@@ -152,8 +182,7 @@ def probe() -> Capabilities:
     bwrap_works = _probe_bwrap_works()
     overlay_works = bwrap_works and _probe_bwrap_overlay_works()
     overlay_unprivileged = (
-        bwrap_works and not overlay_works
-        and _probe_bwrap_overlay_unprivileged()
+        bwrap_works and not overlay_works and _probe_bwrap_overlay_unprivileged()
     )
     from ..core.config import vm_dir
 

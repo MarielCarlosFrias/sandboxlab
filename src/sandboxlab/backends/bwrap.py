@@ -28,6 +28,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 from ..core.errors import InternalError, InvalidRequestError
 from ..core.models import (
@@ -38,11 +39,10 @@ from ..core.models import (
     RunRequest,
 )
 from ..monitor.network import STRACE_LOG_NAME, parse_attempts, strace_available
-from .base import RawResult, RunContext, timeout_of
-from typing import Any
+from .base import RawResult, RunContext, timeout_of, truncate_output
 
-_SANDBOX_ROOT = "/sandbox"   # read-only: program + input files
-_WRITABLE_ROOT = "/work"     # the only writable area
+_SANDBOX_ROOT = "/sandbox"  # read-only: program + input files
+_WRITABLE_ROOT = "/work"  # the only writable area
 
 _INTERPRETER_MAP = {
     "python3": "/usr/bin/python3",
@@ -93,12 +93,11 @@ def _display_sharing(
         if socket_path.exists():
             args += ["--bind", str(socket_path), f"/tmp/.X11-unix/X{number}"]
             env["DISPLAY"] = display
-            notes.append(
-                f"Sessão X11 {display} ligada dentro do sandbox."
-            )
+            notes.append(f"Sessão X11 {display} ligada dentro do sandbox.")
             # The X11 cookie has to travel with it.
             for candidate in (
-                Path(os.environ.get("XAUTHORITY", "")) if os.environ.get("XAUTHORITY")
+                Path(os.environ.get("XAUTHORITY", ""))
+                if os.environ.get("XAUTHORITY")
                 else None,
                 Path.home() / ".Xauthority",
             ):
@@ -132,9 +131,7 @@ def _display_sharing(
     return args, env, notes
 
 
-def _audio_sharing(
-    req: RunRequest, ctx: RunContext
-) -> tuple[list[str], list[str]]:
+def _audio_sharing(req: RunRequest, ctx: RunContext) -> tuple[list[str], list[str]]:
     """Opt-in: give the program the sound devices (/dev/snd).
 
     Sound is a privacy risk too (the program can open the MICROPHONE),
@@ -145,12 +142,13 @@ def _audio_sharing(
     snd = Path("/dev/snd")
     if not snd.is_dir():
         return [], [
-            "Foi pedida a partilha do som mas /dev/snd não existe nesta "
-            "máquina."
+            ("Foi pedida a partilha do som mas /dev/snd não existe nesta máquina.")
         ]
     return ["--bind", str(snd), "/dev/snd"], [
-        "O dispositivo de som foi partilhado com o programa: o isolamento "
-        "está ENFRAQUECIDO — o programa também pode abrir o MICROFONE."
+        (
+            "O dispositivo de som foi partilhado com o programa: o isolamento "
+            "está ENFRAQUECIDO — o programa também pode abrir o MICROFONE."
+        )
     ]
 
 
@@ -194,8 +192,7 @@ def _unprivileged_bwrap_copy(workdir: Path) -> str | None:
     try:
         shutil.copy2(system, target)
         target.chmod(
-            stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP
-            | stat.S_IROTH | stat.S_IXOTH
+            stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
         )
     except OSError:
         return None
@@ -250,9 +247,7 @@ def detect_program_kind(path: Path) -> str:
     )
 
 
-def program_argv(
-    kind: str, req: RunRequest, entry: str | None = None
-) -> list[str]:
+def program_argv(kind: str, req: RunRequest, entry: str | None = None) -> list[str]:
     """Pure: build the in-sandbox program argv from its detected kind.
 
     `entry` is the absolute path of the program inside the sandbox:
@@ -275,7 +270,9 @@ def program_argv(
 
 
 def build_bwrap_command(
-    req: RunRequest, ctx: RunContext, profile: Profile,
+    req: RunRequest,
+    ctx: RunContext,
+    profile: Profile,
     status_fd: int | None = None,
     userns_block_fd: int | None = None,
 ) -> list[str]:
@@ -286,11 +283,18 @@ def build_bwrap_command(
     ctx.extra["bwrap_bin"] may point to a private bwrap copy (without the
     setuid bit) — a setuid bwrap refuses --overlay-src (D32)."""
     network = req.network or profile.network
+    if network in (NetworkMode.LOOPBACK, NetworkMode.PROXY_LOG):
+        raise InvalidRequestError(
+            f"O modo de rede '{network.value}' não está implementado no "
+            "backend bwrap. Este backend não cria loopback configurado nem "
+            "proxy/log; recuso executar em vez de permitir acesso total à "
+            "rede. Usa 'none' ou 'allow'."
+        )
     cmd: list[str] = [ctx.extra.get("bwrap_bin") or "bwrap"]
     if status_fd is not None:
         cmd += ["--json-status-fd", str(status_fd)]
     cmd += [
-        "--unshare-all",          # includes --unshare-user; do not repeat it
+        "--unshare-all",  # includes --unshare-user; do not repeat it
         # D43: no NESTED user namespaces inside the sandbox (a known
         # escape technique): bwrap sets max_user_namespaces=0 there.
         # bwrap checks --unshare-user BEFORE expanding --unshare-all, so
@@ -299,10 +303,14 @@ def build_bwrap_command(
         "--disable-userns",
         "--die-with-parent",
         "--new-session",
-        "--cap-drop", "ALL",
+        "--cap-drop",
+        "ALL",
         # Minimal root (§8.3.1): tmpfs + /usr only. Never the user's home.
-        "--tmpfs", "/",
-        "--ro-bind", "/usr", "/usr",
+        "--tmpfs",
+        "/",
+        "--ro-bind",
+        "/usr",
+        "/usr",
     ]
     for target in ("bin", "sbin", "lib", "lib64"):
         if Path(f"/usr/{target}").exists():
@@ -310,12 +318,19 @@ def build_bwrap_command(
     for name in ("ld.so.cache", "passwd", "group"):
         cmd += ["--ro-bind-try", f"/etc/{name}", f"/etc/{name}"]
     cmd += [
-        "--proc", "/proc",
-        "--dev", "/dev",
-        "--tmpfs", "/tmp",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
         # Program + inputs read-only; single writable area.
-        "--ro-bind", str(ctx.sandbox_dir), _SANDBOX_ROOT,
-        "--bind", str(ctx.writable_dir), _WRITABLE_ROOT,
+        "--ro-bind",
+        str(ctx.sandbox_dir),
+        _SANDBOX_ROOT,
+        "--bind",
+        str(ctx.writable_dir),
+        _WRITABLE_ROOT,
         # §9: extra writable host dirs (build profile), each under /work.
         *[
             flag
@@ -324,10 +339,18 @@ def build_bwrap_command(
         ],
         # Locked-down environment (§8.3.1): clearenv + explicit whitelist.
         "--clearenv",
-        "--setenv", "PATH", "/usr/bin:/bin",
-        "--setenv", "HOME", "/tmp",
-        "--setenv", "TMPDIR", "/tmp",
-        "--setenv", "SANDBOX_INPUT", _SANDBOX_ROOT,
+        "--setenv",
+        "PATH",
+        "/usr/bin:/bin",
+        "--setenv",
+        "HOME",
+        "/tmp",
+        "--setenv",
+        "TMPDIR",
+        "/tmp",
+        "--setenv",
+        "SANDBOX_INPUT",
+        _SANDBOX_ROOT,
     ]
     # A bundle can be mounted as an overlayfs (D32): the folder is NOT
     # copied — the program reads the original and its writes land in the
@@ -336,8 +359,11 @@ def build_bwrap_command(
     overlay = ctx.extra.get("overlay")
     if overlay:
         cmd += [
-            "--overlay-src", str(overlay["src"]),
-            "--overlay", str(overlay["upper"]), str(overlay["workdir"]),
+            "--overlay-src",
+            str(overlay["src"]),
+            "--overlay",
+            str(overlay["upper"]),
+            str(overlay["workdir"]),
             overlay["dest"],
         ]
     cmd += ["--chdir", ctx.extra.get("chdir", _WRITABLE_ROOT)]
@@ -349,6 +375,12 @@ def build_bwrap_command(
         cmd += ["--setenv", key, value]
     if network == NetworkMode.NONE:
         cmd.append("--unshare-net")
+    elif network == NetworkMode.ALLOW:
+        # --unshare-all includes --unshare-net. This explicit opt-in is
+        # required to keep the host network namespace for ALLOW.
+        cmd.append("--share-net")
+    else:  # defensive: a new mode must never become unrestricted by default
+        raise InvalidRequestError(f"Modo de rede não suportado pelo bwrap: {network}")
     cmd.append("--")
 
     # Resource limits via rlimits (prlimit) inside the sandbox. When the
@@ -398,10 +430,13 @@ def _strace_prefix(
     from ..monitor.syscalls import syscall_trace_set
 
     return [
-        "strace", "-f", "-qq",
+        "strace",
+        "-f",
+        "-qq",
         "-e",
         f"trace={syscall_trace_set(monitor_syscalls, monitor_files)}",
-        "-o", str(ctx.workdir / STRACE_LOG_NAME),
+        "-o",
+        str(ctx.workdir / STRACE_LOG_NAME),
     ]
 
 
@@ -420,6 +455,14 @@ def build_argv(
     command — each layer is built from its own list.
     """
     notes: list[str] = []
+    monitor_syscalls = bool(
+        getattr(req, "monitor_syscalls", False) or profile.monitor_syscalls
+    )
+    if req.light and monitor_syscalls:
+        raise InvalidRequestError(
+            "light=true é incompatível com monitor_syscalls: o modo leve "
+            "desativa o strace necessário à monitorização."
+        )
 
     # Layer 3 (inner): bwrap + prlimit + program.
     argv = build_bwrap_command(
@@ -427,9 +470,6 @@ def build_argv(
     )
 
     # Layer 2: strace outside the sandbox, network disabled only.
-    monitor_syscalls = bool(
-        getattr(req, "monitor_syscalls", False) or profile.monitor_syscalls
-    )
     monitor_files = bool(getattr(req, "monitor_syscalls", False))
     # Light mode (§15/§2.1) skips this heavy monitor — the network stays off.
     network = req.network or profile.network
@@ -439,17 +479,18 @@ def build_argv(
                 "modo leve: monitorização de rede por strace desativada "
                 "(a rede continuou desligada)."
             )
-    elif network == NetworkMode.NONE:
+    elif network == NetworkMode.NONE or monitor_syscalls:
         if strace_available():
-            argv = (
-                _strace_prefix(
-                    ctx, monitor_syscalls, monitor_files
-                ) + ["--"] + argv
-            )
+            argv = _strace_prefix(ctx, monitor_syscalls, monitor_files) + ["--"] + argv
         else:
             notes.append(
-                "strace/ptrace indisponíveis: tentativas de rede não foram "
-                "registadas (a rede continuou desligada)."
+                "strace/ptrace indisponíveis: observação pedida não foi "
+                "recolhida"
+                + (
+                    " (a rede continuou desligada)."
+                    if network == NetworkMode.NONE
+                    else " (a rede ALLOW permaneceu ativa)."
+                )
             )
 
     # Layer 1 (outermost): systemd-run cgroup scope.
@@ -550,7 +591,7 @@ class BwrapBackend:
         )
         settings = settings or _default_settings()
         overlay_ok = bool(
-            settings.use_overlay_for_bundles
+            getattr(settings, "use_overlay_for_bundles", True)
             and (caps.overlay_works or caps.overlay_works_unprivileged)
         )
         if (
@@ -570,11 +611,13 @@ class BwrapBackend:
 
             check_bundle_size(
                 req.binary,
-                max_bytes=settings.max_bundle_bytes,
-                max_files=settings.max_bundle_files,
+                max_bytes=getattr(settings, "max_bundle_bytes", 512 * 1024 * 1024),
+                max_files=getattr(settings, "max_bundle_files", 20_000),
             )
         try:
-            entry = self._stage_inputs(req, ctx, overlay_ok)
+            entry = self._stage_inputs(
+                req, ctx, overlay_ok, use_cache=getattr(settings, "staging_cache", True)
+            )
             ctx.extra["program_argv"] = program_argv(kind, req, entry)
             # The display sharing is decided here (the X11 cookie has to
             # be staged before the command is built).
@@ -592,13 +635,11 @@ class BwrapBackend:
                 ctx.extra["fs_snapshot_before"] = {}
                 ctx.extra["fs_diff_dir"] = ctx.extra["bundle_upper"]
             else:
-                ctx.extra["fs_snapshot_before"] = snapshot_dir(
-                    ctx.writable_dir
-                )
+                ctx.extra["fs_snapshot_before"] = snapshot_dir(ctx.writable_dir)
 
             # Steps 7-9: monitors + isolated execution + clean termination.
             try:
-                raw = self._run_isolated(req, ctx, profile, caps)
+                raw = self._run_isolated(req, ctx, profile, caps, settings)
             except InternalError as exc:
                 if not getattr(exc, "fallback_copy_bundle", False):
                     raise
@@ -611,9 +652,14 @@ class BwrapBackend:
                 )
                 ctx.extra.pop("overlay", None)
                 ctx.extra.pop("chdir", None)
-                entry = self._stage_inputs(req, ctx, overlay_ok=False)
+                entry = self._stage_inputs(
+                    req,
+                    ctx,
+                    overlay_ok=False,
+                    use_cache=getattr(settings, "staging_cache", True),
+                )
                 ctx.extra["program_argv"] = program_argv(kind, req, entry)
-                raw = self._run_isolated(req, ctx, profile, caps)
+                raw = self._run_isolated(req, ctx, profile, caps, settings)
 
             for note in ctx.extra.get("display_notes", []):
                 report.isolation.notes.append(note)
@@ -646,7 +692,11 @@ class BwrapBackend:
                 shutil.rmtree(workdir, ignore_errors=True)
 
     def _stage_inputs(
-        self, req: RunRequest, ctx: RunContext, overlay_ok: bool = False
+        self,
+        req: RunRequest,
+        ctx: RunContext,
+        overlay_ok: bool = False,
+        use_cache: bool = True,
     ) -> str:
         """Step 5: stage program + inputs.
 
@@ -680,9 +730,7 @@ class BwrapBackend:
                 }
                 ctx.extra["chdir"] = f"{_WRITABLE_ROOT}/{req.binary.name}"
                 ctx.extra["bundle_upper"] = str(upper)
-                return (
-                    f"{_WRITABLE_ROOT}/{req.binary.name}/{entry_rel.as_posix()}"
-                )
+                return f"{_WRITABLE_ROOT}/{req.binary.name}/{entry_rel.as_posix()}"
             # Fallback: copy the folder into the writable area (slower and
             # limited by max_bundle_bytes).
             staged_root = ctx.writable_dir / req.binary.name
@@ -692,7 +740,13 @@ class BwrapBackend:
             ctx.extra["chdir"] = f"{_WRITABLE_ROOT}/{req.binary.name}"
             return f"{_WRITABLE_ROOT}/{req.binary.name}/{entry_rel.as_posix()}"
 
-        stage_with_cache(req.binary, req.input_files, ctx.sandbox_dir)
+        if use_cache:
+            stage_with_cache(req.binary, req.input_files, ctx.sandbox_dir)
+        else:
+            # An explicit staging_cache=false must not even populate/consult
+            # the content-addressed cache.
+            for src in (req.binary, *req.input_files):
+                shutil.copy2(src, ctx.sandbox_dir / src.name)
         staged = ctx.sandbox_dir / req.binary.name
         staged.chmod(0o755)  # needed for ELF; harmless for scripts
         return f"{_SANDBOX_ROOT}/{req.binary.name}"
@@ -703,6 +757,7 @@ class BwrapBackend:
         ctx: RunContext,
         profile: Profile,
         caps: Capabilities,
+        settings: Any = None,
     ) -> RawResult:
         """Steps 8-9: execute, capture output, timeout, kill tree."""
         from ..monitor.resources import ResourceSampler
@@ -712,6 +767,8 @@ class BwrapBackend:
         )
 
         max_out = profile.max_output_bytes
+        if settings is not None:
+            max_out = min(max_out, getattr(settings, "max_output_bytes", max_out))
         # D40: the output goes straight to the run's log files, so it can
         # be followed WHILE the program runs (GUI, API, MCP). The files
         # are opened BEFORE the status pipe, so closing the pipe can
@@ -723,8 +780,8 @@ class BwrapBackend:
         log_unavailable: str | None = None
         try:
             ensure_run_dir(ctx.run_id)
-            out_file = open(stdout_path(ctx.run_id), "wb")
-            err_file = open(stderr_path(ctx.run_id), "wb")
+            out_file = open(stdout_path(ctx.run_id), "wb")  # noqa: SIM115 -- fechado no finally
+            err_file = open(stderr_path(ctx.run_id), "wb")  # noqa: SIM115 -- fechado no finally
         except OSError as exc:
             log_unavailable = (
                 f"logs ao vivo indisponíveis ({exc}); a saída só fica no "
@@ -735,7 +792,7 @@ class BwrapBackend:
         status_r, status_w = os.pipe()
         try:
             argv, monitor_notes = build_argv(req, ctx, profile, caps, status_w)
-            ctx.extra["command"] = list(argv)   # D42: for the replay block
+            ctx.extra["command"] = list(argv)  # D42: for the replay block
 
             t0 = time.monotonic()
             use_logs = out_file is not None
@@ -837,8 +894,10 @@ class BwrapBackend:
                 if not stdout_sink and not stderr_sink:
                     break
                 time.sleep(0.1)
-            out = b"".join(stdout_sink)[: profile.max_output_bytes]
-            err = b"".join(stderr_sink)[: profile.max_output_bytes]
+            out = b"".join(stdout_sink)
+            err = b"".join(stderr_sink)
+        out, stdout_truncated = truncate_output(out, max_out)
+        err, stderr_truncated = truncate_output(err, max_out)
 
         status_lines = _read_status(status_r)
         os.close(status_r)
@@ -878,7 +937,10 @@ class BwrapBackend:
         # §8.3.5: killed_by_limit from cgroup oom_kill or from our rlimits,
         # never deduced from exit codes alone.
         killed_by_limit: str | None = None
-        if not timed_out and sig == signal.SIGKILL:
+        if (
+            not (timed_out or cancelled or ctx.extra.get("output_capped"))
+            and sig == signal.SIGKILL
+        ):
             if sampler.oom_kills > 0:
                 killed_by_limit = "memory (cgroup oom_kill)"
             else:
@@ -901,8 +963,7 @@ class BwrapBackend:
                 from ..monitor.syscalls import filter_by_pid
 
                 child_pid = next(
-                    (obj["child-pid"] for obj in status_lines
-                     if "child-pid" in obj),
+                    (obj["child-pid"] for obj in status_lines if "child-pid" in obj),
                     None,
                 )
                 from ..monitor.syscalls import filter_from_program_exec
@@ -922,9 +983,7 @@ class BwrapBackend:
 
                     syscalls = parse_failed_syscalls(program_text)
                     executed = parse_executed_syscalls(program_text)
-                    accessed, accessed_truncated = parse_accessed_files(
-                        program_text
-                    )
+                    accessed, accessed_truncated = parse_accessed_files(program_text)
             except OSError:
                 pass
             ctx.extra["files_accessed"] = accessed
@@ -940,8 +999,10 @@ class BwrapBackend:
             signal=sig,
             timed_out=timed_out,
             cancelled=cancelled,
-            stdout=out[:max_out],
-            stderr=err[:max_out],
+            stdout=out,
+            stderr=err,
+            stdout_truncated=stdout_truncated,
+            stderr_truncated=stderr_truncated,
             wall_time_ms=wall_ms,
             cpu_time_ms=sampler.cpu_time_ms,
             peak_memory_mb=sampler.peak_memory_mb,

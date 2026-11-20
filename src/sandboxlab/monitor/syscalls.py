@@ -16,11 +16,30 @@ import re
 
 # Syscalls worth watching: process/namespace/mount/credential surfaces.
 DANGEROUS_SYSCALLS = {
-    "execve", "execveat", "fork", "vfork", "clone", "clone3",
-    "ptrace", "mount", "umount2", "bpf", "kexec_load", "kexec_file_load",
-    "reboot", "setns", "unshare", "init_module", "finit_module",
-    "delete_module", "keyctl", "perf_event_open", "memfd_create", "mknod",
-    "open_by_handle_at", "name_to_handle_at",
+    "execve",
+    "execveat",
+    "fork",
+    "vfork",
+    "clone",
+    "clone3",
+    "ptrace",
+    "mount",
+    "umount2",
+    "bpf",
+    "kexec_load",
+    "kexec_file_load",
+    "reboot",
+    "setns",
+    "unshare",
+    "init_module",
+    "finit_module",
+    "delete_module",
+    "keyctl",
+    "perf_event_open",
+    "memfd_create",
+    "mknod",
+    "open_by_handle_at",
+    "name_to_handle_at",
 }
 
 BASE_TRACE = {"connect", "sendto"}
@@ -39,9 +58,7 @@ _FAIL_RE = re.compile(
 MAX_BLOCKED_ENTRIES = 100
 
 
-def syscall_trace_set(
-    monitor_syscalls: bool, monitor_files: bool = False
-) -> str:
+def syscall_trace_set(monitor_syscalls: bool, monitor_files: bool = False) -> str:
     """The `-e trace=` set for the strace layer."""
     names = set(BASE_TRACE)
     if monitor_syscalls:
@@ -56,17 +73,11 @@ def syscall_trace_set(
 #: noise.
 _INTERESTING_PREFIXES = ("/sandbox", "/work", "/inputs", "/home", "/root")
 
-_OPEN_RE = re.compile(
-    r'open(?:at)?\([^)]*?"([^"]+)"'
-)
-_STAT_RE = re.compile(
-    r'(?:newfstatat|stat|readlink)\([^)]*?"([^"]+)"'
-)
+_OPEN_RE = re.compile(r'open(?:at)?\([^)]*?"([^"]+)"')
+_STAT_RE = re.compile(r'(?:newfstatat|stat|readlink)\([^)]*?"([^"]+)"')
 
 
-def parse_accessed_files(
-    text: str, limit: int = 400
-) -> tuple[list[str], bool]:
+def parse_accessed_files(text: str, limit: int = 400) -> tuple[list[str], bool]:
     """Which data files the program touched (from the strace log).
 
     Returns (paths, truncated). Only the paths inside the sandbox that
@@ -153,7 +164,7 @@ def parse_executed_syscalls(text: str) -> list[str]:
         if name not in DANGEROUS_SYSCALLS:
             continue
         if ret.startswith("-"):
-            continue          # failed: it is in the "blocked" list
+            continue  # failed: it is in the "blocked" list
         counts[name] = counts.get(name, 0) + 1
     ordered = sorted(counts.items(), key=lambda kv: -kv[1])
     return [f"{name} ×{n}" if n > 1 else name for name, n in ordered][

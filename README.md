@@ -142,7 +142,7 @@ fechado.
 
 ```bash
 sandboxlab vm install --from-local
-sandboxlab vm selftest      # 8 verificações: execução, isolamento, fugas
+sandboxlab vm selftest      # 11 verificações: execução, isolamento, fugas e SHA
 ```
 
 ## Interface gráfica

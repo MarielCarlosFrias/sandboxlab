@@ -1,6 +1,7 @@
 """Unit tests for the local microVM image build (fase 9, D23)."""
 
 import gzip
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -23,6 +24,26 @@ def _have(*tools) -> bool:
 vm_src_tmp = Path("/tmp/sandboxlab-vm-tests")
 
 
+def _module_bytes(marker: bytes = b"M") -> bytes:
+    return b"\x7fELF\x02\x01\x01" + marker * 128
+
+
+def _make_installed_module_image(
+    base: Path, kernel: Path, modules: list[tuple[str, bytes]]
+) -> Path:
+    """Create a donor with the real manifest/initrd/SHA256SUMS format."""
+    from sandboxlab.vm import build as vm_build
+
+    image = base / vm_build.kernel_version(kernel)
+    image.mkdir(parents=True)
+    shutil.copyfile(kernel, image / "vmlinuz")
+    (image / "initrd.img").write_bytes(
+        vm_build.build_initramfs(b"AGENT", b"BUSYBOX", modules)
+    )
+    vm_build._write_manifest(image, vm_build.kernel_version(kernel), modules, "module")
+    return image
+
+
 @pytest.fixture(scope="module")
 def agent_bytes():
     """Compile the agent once (static) for initramfs tests."""
@@ -35,7 +56,9 @@ def agent_bytes():
     out.parent.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
         ["gcc", "-static", "-O2", "-o", str(out), str(src)],
-        capture_output=True, timeout=120,
+        capture_output=True,
+        timeout=120,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr.decode()[:300]
     return out.read_bytes()
@@ -94,9 +117,7 @@ def test_kernel_without_vsock_fails_closed(tmp_path, monkeypatch):
     kernel.write_bytes(b"\x00")
     config = tmp_path / "config"
     config.write_text("CONFIG_VIRTIO_VSOCKETS=m\n", encoding="utf-8")
-    monkeypatch.setattr(
-        vm_build, "kernel_config_path", lambda k: config
-    )
+    monkeypatch.setattr(vm_build, "kernel_config_path", lambda k: config)
     monkeypatch.setattr(vm_build, "modules_root", lambda k: tmp_path / "no-modules")
     with pytest.raises(IsolationUnavailableError) as excinfo:
         vm_build.collect_vsock_modules(kernel)
@@ -155,10 +176,12 @@ def test_agent_self_tests_compile_and_pass(tmp_path):
     out = tmp_path / "agent-test"
     proc = subprocess.run(
         ["gcc", "-DAGENT_TEST", "-O2", "-Wall", "-o", str(out), str(src)],
-        capture_output=True, timeout=120,
+        capture_output=True,
+        timeout=120,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr.decode()[:300]
-    run = subprocess.run([str(out)], capture_output=True, timeout=30)
+    run = subprocess.run([str(out)], capture_output=True, timeout=30, check=False)
     assert run.returncode == 0
     assert b"ALL OK" in run.stdout
 
@@ -171,9 +194,7 @@ def test_extract_modules_roundtrip():
         ("virtio_vsock.ko", b"\x7fELF\x02\x01\x01" + b"M" * 200),
         ("vmw_vsock.ko", b"\x7fELF\x02\x01\x01" + b"N" * 300),
     ]
-    blob = build_initramfs(b"AGENT" + b"\x00" * 64, b"BUSYBOX" + b"\x00" * 64,
-                           modules)
-    import gzip
+    blob = build_initramfs(b"AGENT" + b"\x00" * 64, b"BUSYBOX" + b"\x00" * 64, modules)
     import tempfile
 
     with tempfile.NamedTemporaryFile(suffix=".img", delete=False) as fh:
@@ -202,10 +223,11 @@ def test_extract_modules_from_image_without_modules(tmp_path):
     assert extract_modules_from_initrd(path) == []
 
 
-@pytest.mark.skipif(not _have("gcc") or host_kernel() is None
-                    or shutil.which("busybox") is None,
-                    reason="gcc/busybox/kernel indisponíveis")
-def test_rebuild_reusing_installed_kernel(tmp_path):
+@pytest.mark.skipif(
+    not _have("gcc") or host_kernel() is None or shutil.which("busybox") is None,
+    reason="gcc/busybox/kernel indisponíveis",
+)
+def test_rebuild_reusing_installed_kernel(tmp_path, monkeypatch):
     """Regression: --kernel pointing INTO the image dir must not copy the
     kernel onto itself (SameFileError from a real user run)."""
     from sandboxlab.vm.build import build_local_image
@@ -217,6 +239,197 @@ def test_rebuild_reusing_installed_kernel(tmp_path):
     (img / "vmlinuz").write_bytes(
         kernel.read_bytes()[:65536]
     )  # small stand-in, same path shape
+    from sandboxlab.vm import build as vm_build
+
+    config = tmp_path / "config"
+    config.write_text("CONFIG_VIRTIO_VSOCKETS=y\n", encoding="utf-8")
+    monkeypatch.setattr(vm_build, "kernel_config_path", lambda k: config)
     out = build_local_image(kernel=img / "vmlinuz", dest_base=base)
     assert out == img
     assert (out / "initrd.img").is_file()
+
+
+def test_host_vsock_modules_require_matching_vermagic(tmp_path, monkeypatch):
+    from sandboxlab.vm import build as vm_build
+
+    kernel = tmp_path / "vmlinuz-6.12.114"
+    kernel.write_bytes(b"KERNEL")
+    config = tmp_path / "config"
+    config.write_text("CONFIG_VIRTIO_VSOCKETS=m\n", encoding="utf-8")
+    root = tmp_path / "modules"
+    module = root / "kernel" / "drivers" / "virtio_vsock.ko"
+    module.parent.mkdir(parents=True)
+    module.write_bytes(_module_bytes())
+    (root / "modules.dep").write_text(
+        "kernel/drivers/virtio_vsock.ko:\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(vm_build, "kernel_config_path", lambda k: config)
+    monkeypatch.setattr(vm_build, "modules_root", lambda k: root)
+    monkeypatch.setattr(
+        vm_build, "_module_vermagic", lambda path: "6.12.114 SMP preempt"
+    )
+
+    modules = vm_build.collect_vsock_modules(kernel)
+    assert modules == [("virtio_vsock.ko", _module_bytes())]
+
+    monkeypatch.setattr(
+        vm_build, "_module_vermagic", lambda path: "6.12.113 SMP preempt"
+    )
+    with pytest.raises(IsolationUnavailableError, match="incompatível"):
+        vm_build.collect_vsock_modules(kernel)
+
+
+def test_reuse_vsock_modules_from_same_verified_kernel(tmp_path, monkeypatch):
+    from sandboxlab.vm import build as vm_build
+
+    kernel = tmp_path / "vmlinuz-6.12.114"
+    kernel.write_bytes(b"EXACT-KERNEL")
+    expected = [("virtio_vsock.ko", _module_bytes())]
+    base = tmp_path / "images"
+    _make_installed_module_image(base, kernel, expected)
+    monkeypatch.setattr(vm_build, "_module_vermagic", lambda path: "6.12.114 SMP")
+
+    assert vm_build._reuse_vsock_modules(base, kernel) == expected
+
+
+@pytest.mark.parametrize("problem", ["release", "kernel_hash", "vermagic", "sums"])
+def test_reuse_vsock_modules_rejects_incompatible_donor(tmp_path, monkeypatch, problem):
+    from sandboxlab.vm import build as vm_build
+
+    kernel = tmp_path / "vmlinuz-6.12.114"
+    kernel.write_bytes(b"EXACT-KERNEL")
+    modules = [("virtio_vsock.ko", _module_bytes())]
+    base = tmp_path / "images"
+    image = _make_installed_module_image(base, kernel, modules)
+    vermagic = "6.12.114 SMP"
+
+    if problem == "release":
+        kernel = tmp_path / "vmlinuz-6.12.115"
+        kernel.write_bytes(b"EXACT-KERNEL")
+    elif problem == "kernel_hash":
+        kernel.write_bytes(b"DIFFERENT-KERNEL")
+    elif problem == "vermagic":
+        vermagic = "6.12.113 SMP"
+    else:
+        with (image / "initrd.img").open("ab") as fh:
+            fh.write(b"TAMPERED")
+
+    monkeypatch.setattr(vm_build, "_module_vermagic", lambda path: vermagic)
+    assert vm_build._reuse_vsock_modules(base, kernel) == []
+
+
+def test_unknown_vsock_fails_before_creating_destination(tmp_path, monkeypatch):
+    from sandboxlab.vm import build as vm_build
+
+    kernel = tmp_path / "vmlinuz-6.12.114"
+    kernel.write_bytes(b"KERNEL")
+    monkeypatch.setattr(vm_build, "kernel_config_path", lambda k: None)
+    monkeypatch.setattr(vm_build.shutil, "which", lambda tool: "/bin/true")
+    dest_base = tmp_path / "images"
+
+    with pytest.raises(IsolationUnavailableError) as excinfo:
+        vm_build.build_local_image(kernel=kernel, dest_base=dest_base)
+    message = excinfo.value.message.lower()
+    assert "desconhecido" in message
+    assert "mesmo kernel" in message
+    assert not dest_base.exists()
+
+
+def test_manifest_distinguishes_unknown_builtin_and_module(tmp_path):
+    from sandboxlab.vm import build as vm_build
+
+    image = tmp_path / "image"
+    image.mkdir()
+    vm_build._write_manifest(image, "6.12.114")
+    metadata = json.loads((image / "image.json").read_text())
+    assert metadata["vsock"] == "unknown"
+    assert metadata["guest_modules"] == []
+
+    vm_build._write_manifest(image, "6.12.114", [], "builtin")
+    metadata = json.loads((image / "image.json").read_text())
+    assert metadata["vsock"] == "builtin"
+
+    modules = [("virtio_vsock.ko", _module_bytes())]
+    vm_build._write_manifest(image, "6.12.114", modules, "module")
+    metadata = json.loads((image / "image.json").read_text())
+    assert metadata["vsock"] == "module"
+    assert metadata["guest_modules"] == ["virtio_vsock.ko"]
+
+    with pytest.raises(IsolationUnavailableError, match="incoerente"):
+        vm_build._write_manifest(image, "6.12.114", [], "module")
+
+
+def test_existing_builtin_image_is_a_verified_noop(tmp_path, monkeypatch):
+    """Existing 6.12.114-style images need no config just to remain installed."""
+    from sandboxlab.vm import build as vm_build
+
+    kernel = tmp_path / "vmlinuz-6.12.114"
+    kernel.write_bytes(b"KERNEL-6.12.114")
+    image = tmp_path / "images" / "6.12.114"
+    image.mkdir(parents=True)
+    shutil.copyfile(kernel, image / "vmlinuz")
+    (image / "initrd.img").write_bytes(vm_build.build_initramfs(b"AGENT", b"BUSYBOX"))
+    vm_build._write_manifest(image, "6.12.114", [], "builtin")
+    monkeypatch.setattr(vm_build, "kernel_config_path", lambda k: None)
+    monkeypatch.setattr(vm_build.shutil, "which", lambda tool: "/bin/true")
+
+    def unexpected_compile(src, out):
+        raise AssertionError("an up-to-date installed image must not rebuild")
+
+    monkeypatch.setattr(vm_build, "_compile", unexpected_compile)
+    before = {
+        path.name: path.read_bytes() for path in image.iterdir() if path.is_file()
+    }
+    assert (
+        vm_build.build_local_image(kernel=kernel, dest_base=tmp_path / "images")
+        == image
+    )
+    after = {path.name: path.read_bytes() for path in image.iterdir() if path.is_file()}
+    assert after == before
+
+
+def test_module_paths_cannot_traverse(tmp_path):
+    from sandboxlab.vm import build as vm_build
+
+    with pytest.raises(IsolationUnavailableError, match="inseguro"):
+        vm_build.build_initramfs(
+            b"AGENT", b"BUSYBOX", [("../../escape.ko", _module_bytes())]
+        )
+
+    root = tmp_path / "modules"
+    root.mkdir()
+    target = root / "virtio_vsock.ko"
+    target.write_bytes(_module_bytes())
+    (root / "modules.dep").write_text(
+        "virtio_vsock.ko: ../../outside.ko\n", encoding="utf-8"
+    )
+    with pytest.raises(IsolationUnavailableError, match="inseguro"):
+        vm_build.module_dependencies(root, target)
+
+
+@pytest.mark.parametrize("version", ["../escape", "nested/image", ".."])
+def test_image_version_cannot_traverse(tmp_path, monkeypatch, version):
+    from sandboxlab.vm import build as vm_build
+
+    kernel = tmp_path / "vmlinuz-6.12.114"
+    kernel.write_bytes(b"KERNEL")
+    monkeypatch.setattr(vm_build.shutil, "which", lambda tool: "/bin/true")
+    with pytest.raises(IsolationUnavailableError, match="insegura"):
+        vm_build.build_local_image(
+            version=version, kernel=kernel, dest_base=tmp_path / "images"
+        )
+    assert not (tmp_path / "escape").exists()
+
+
+def test_custom_kernel_config_is_found_next_to_vmlinuz(tmp_path, monkeypatch):
+    from sandboxlab.vm import build as vm_build
+
+    kernel = tmp_path / "6.12.114" / "vmlinuz"
+    kernel.parent.mkdir()
+    kernel.write_bytes(b"KERNEL")
+    config = kernel.parent / "config"
+    config.write_text("CONFIG_VIRTIO_VSOCKETS=y\n", encoding="utf-8")
+    monkeypatch.delenv("SANDBOXLAB_VM_KERNEL_CONFIG", raising=False)
+
+    assert vm_build.kernel_config_path(kernel) == config
+    assert vm_build.kernel_has_vsock_builtin(kernel) is True

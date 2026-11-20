@@ -1,11 +1,11 @@
 """Unit tests for MCP tool security rules (spec §13). No SDK required."""
 
 import json
+from datetime import UTC
 
 import pytest
 
 from sandboxlab.core import models
-from sandboxlab.core.errors import InvalidRequestError
 from sandboxlab.mcp_server import tools
 
 
@@ -46,14 +46,20 @@ def fake_engine(monkeypatch):
     from sandboxlab.core import engine
 
     caps = models.Capabilities(
-        platform="linux", bwrap=True, bwrap_works=True,
-        cgroups_v2=True, seccomp=True,
-        ram_total_mb=8000, ram_available_mb=4000, cpu_count=4,
+        platform="linux",
+        bwrap=True,
+        bwrap_works=True,
+        cgroups_v2=True,
+        seccomp=True,
+        ram_total_mb=8000,
+        ram_available_mb=4000,
+        cpu_count=4,
     )
-    monkeypatch.setattr(engine.probe, "get_capabilities",
-                        lambda refresh=False: caps)
+    monkeypatch.setattr(engine.probe, "get_capabilities", lambda refresh=False: caps)
     monkeypatch.setattr(
-        engine, "select_backend", lambda caps, profile, allow_weak=False: _fake_backend_ok()
+        engine,
+        "select_backend",
+        lambda caps, profile, allow_weak=False: _fake_backend_ok(),
     )
     monkeypatch.setattr(engine.config, "is_root", lambda: False)
 
@@ -95,10 +101,14 @@ def test_lenient_profile_refused_by_default(cfg, fake_engine):
 
 
 def test_lenient_profile_allowed_with_config(cfg, fake_engine):
-    (tools.mcp_config_path()).write_text(json.dumps({
-        "allowed_dirs": [str(cfg)],
-        "allow_network_profiles": True,
-    }))
+    (tools.mcp_config_path()).write_text(
+        json.dumps(
+            {
+                "allowed_dirs": [str(cfg)],
+                "allow_network_profiles": True,
+            }
+        )
+    )
     prog = cfg / "prog.py"
     prog.write_text("print('x')")
     result = tools.tool_sandbox_run(str(prog), profile="lenient")
@@ -112,30 +122,32 @@ def test_lenient_profile_allowed_with_config(cfg, fake_engine):
 def test_timeout_capped_by_server(cfg, fake_engine, monkeypatch):
     captured = {}
 
-    def fake_run(req):
+    def fake_run(req, **kwargs):
         captured["req"] = req
+        captured["kwargs"] = kwargs
         return _report_from(req)
 
-    import sandboxlab.core.engine as engine
+    from sandboxlab.core import engine
 
     monkeypatch.setattr(engine, "run", fake_run)
     prog = cfg / "prog.py"
     prog.write_text("print('x')")
     result = tools.tool_sandbox_run(str(prog), timeout_s=9999, memory_mb=99999)
-    assert captured["req"].timeout_s == 300      # default server cap
+    assert captured["req"].timeout_s == 300  # default server cap
     assert captured["req"].memory_mb == 2048
     assert any("timeout_s" in n for n in result["mcp_notes"])
 
 
 def _report_from(req):
+    from datetime import datetime
+
     from sandboxlab.core.models import Report, ReportIsolation, ReportRequest
-    from datetime import datetime, timezone
 
     return Report(
         run_id="abc123",
-        started_at=datetime.now(timezone.utc).isoformat(),
+        started_at=datetime.now(UTC).isoformat(),
         request=ReportRequest(
-            binary=str(req.binary), args=req.args, profile=req.profile
+            binary=str(req.binary), args=req.args, profile=req.profile or "strict"
         ),
         isolation=ReportIsolation(level=1, backend="fake"),
     )
@@ -145,13 +157,14 @@ def _report_from(req):
 
 
 def _saved_report(cfg):
+    from datetime import datetime
+
     from sandboxlab.core.models import Report, ReportIsolation, ReportRequest
     from sandboxlab.report import store
-    from datetime import datetime, timezone
 
     rep = Report(
         run_id="run42",
-        started_at=datetime.now(timezone.utc).isoformat(),
+        started_at=datetime.now(UTC).isoformat(),
         request=ReportRequest(binary="/x/prog", args=[], profile="strict"),
         isolation=ReportIsolation(level=1, backend="bwrap"),
     )
@@ -174,14 +187,12 @@ def test_get_report_missing(cfg):
 def test_diff_fs(cfg):
     _saved_report(cfg)
     data = tools.tool_diff_fs("run42")
-    assert data == {"created": [], "modified": [], "deleted": [],
-                    "truncated": False}
+    assert data == {"created": [], "modified": [], "deleted": [], "truncated": False}
 
 
 def test_list_runs_caps_limit(cfg):
     _saved_report(cfg)
     assert tools.tool_list_runs(999999)  # does not explode
-    from sandboxlab.report import store
 
     assert len(tools.tool_list_runs(1)) <= 1
 
@@ -190,10 +201,14 @@ def test_probe(cfg, monkeypatch):
     import sandboxlab.probe as probe_mod
 
     monkeypatch.setattr(
-        probe_mod, "get_capabilities",
+        probe_mod,
+        "get_capabilities",
         lambda refresh=False: models.Capabilities(
-            platform="linux", bwrap=True, bwrap_works=True,
-            cgroups_v2=True, seccomp=True,
+            platform="linux",
+            bwrap=True,
+            bwrap_works=True,
+            cgroups_v2=True,
+            seccomp=True,
         ),
     )
     data = tools.tool_probe()

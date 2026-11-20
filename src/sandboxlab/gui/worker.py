@@ -13,8 +13,8 @@ from ..core.models import RunRequest
 class RunWorker(QObject):
     """Runs one sandbox execution off the UI thread."""
 
-    finished_report = Signal(object)      # Report
-    failed = Signal(str, int)             # message, sandboxlab exit code
+    finished_report = Signal(object)  # Report
+    failed = Signal(str, int)  # message, sandboxlab exit code
     started_run = Signal()
 
     def __init__(
@@ -34,7 +34,7 @@ class RunWorker(QObject):
         except SandboxLabError as exc:
             self.failed.emit(exc.message, exc.exit_code)
             return
-        except Exception as exc:  # defensive: GUI must not die with the core
+        except Exception as exc:  # noqa: BLE001 -- worker converte falha interna em sinal
             self.failed.emit(f"Erro interno: {exc}", 4)
             return
         self.finished_report.emit(report)

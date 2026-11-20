@@ -9,7 +9,7 @@ from __future__ import annotations
 import sys
 from enum import Enum
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -43,25 +43,27 @@ class RunRequest(BaseModel):
 
     binary: Path
     args: list[str] = Field(default_factory=list)
-    profile: str = "strict"
-    timeout_s: Optional[int] = None  # None = the profile decides (§9)
-    memory_mb: Optional[int] = None  # None = adaptive (percentage of machine)
-    cpu_percent: Optional[int] = None  # None = adaptive
-    max_processes: Optional[int] = None
-    network: Optional[NetworkMode] = None  # None = profile decides
+    # None means omitted: the effective Settings.default_profile decides.
+    # An explicit "strict" must not be confused with that omission.
+    profile: str | None = None
+    timeout_s: int | None = None  # None = the profile decides (§9)
+    memory_mb: int | None = None  # None = adaptive (percentage of machine)
+    cpu_percent: int | None = None  # None = adaptive
+    max_processes: int | None = None
+    network: NetworkMode | None = None  # None = profile decides
     input_files: list[Path] = Field(default_factory=list)
     keep: bool = False  # keep the temp workdir after the run
     detail: Literal["brief", "normal", "full"] = "normal"
-    fields: Optional[list[str]] = None  # agent asks only for what it needs
+    fields: list[str] | None = None  # agent asks only for what it needs
     allow_weak_isolation: bool = False
-    interpreter: Optional[str] = None  # force interpreter (spec §8.3.3)
+    interpreter: str | None = None  # force interpreter (spec §8.3.3)
     light: bool = False  # light mode: skip heavy monitors (network strace)
     fs_writable_paths: list[Path] = Field(default_factory=list)  # §9 build
-    entrypoint: Optional[str] = None  # file to run inside a bundle (folder)
+    entrypoint: str | None = None  # file to run inside a bundle (folder)
     monitor_syscalls: bool = False  # observe syscalls + data files (§10)
     share_display: bool = False  # give the program the X11/Wayland display
     share_audio: bool = False  # give the program the sound devices
-    cancel_event: Optional[Any] = Field(
+    cancel_event: Any | None = Field(
         default=None, exclude=True, repr=False
     )  # threading.Event: the UI asks the core to stop
 
@@ -73,6 +75,15 @@ class RunRequest(BaseModel):
         if isinstance(v, list):
             return [Path(x) if isinstance(x, str) else x for x in v]
         return v
+
+    @field_validator("profile")
+    @classmethod
+    def _profile_name(cls, v):
+        if v is None:
+            return None
+        if not v.strip():
+            raise ValueError("profile não pode ser vazio; use None para a omissão")
+        return v.strip()
 
     @field_validator("timeout_s")
     @classmethod
@@ -104,7 +115,7 @@ class Capabilities(BaseModel):
     docker: bool = False
     kvm: bool = False
     # Windows
-    windows_edition: Optional[str] = None
+    windows_edition: str | None = None
     wsl2: bool = False
     windows_sandbox: bool = False
     whpx: bool = False
@@ -117,7 +128,7 @@ class Capabilities(BaseModel):
     # VM image installed?
     vm_installed: bool = False
 
-    def isolation_level(self) -> Optional[int]:
+    def isolation_level(self) -> int | None:
         """Best isolation level achievable on this machine (None = none)."""
         if self.platform.startswith("linux"):
             if self.vm_installed and self.kvm:
@@ -150,8 +161,8 @@ class Profile(BaseModel):
     min_isolation_level: int = 1
     network: NetworkMode = NetworkMode.NONE
     timeout_s: int = 30
-    memory_mb: Optional[int] = None
-    cpu_percent: Optional[int] = None
+    memory_mb: int | None = None
+    cpu_percent: int | None = None
     max_processes: int = 128
     max_output_bytes: int = MAX_OUTPUT_BYTES
     fs_writable_paths: list[str] = Field(default_factory=list)
@@ -182,10 +193,10 @@ class ReportIsolation(BaseModel):
 
 
 class ReportResult(BaseModel):
-    exit_code: Optional[int] = None
-    signal: Optional[int] = None
+    exit_code: int | None = None
+    signal: int | None = None
     timed_out: bool = False
-    killed_by_limit: Optional[str] = None
+    killed_by_limit: str | None = None
 
 
 class ReportOutput(BaseModel):
@@ -210,7 +221,7 @@ class FileDiff(BaseModel):
 
 class NetworkAttempt(BaseModel):
     destination: str
-    port: Optional[int] = None
+    port: int | None = None
     protocol: str = "tcp"
     count: int = 1
     bytes_sent: int = 0
@@ -220,7 +231,7 @@ class NetworkAttempt(BaseModel):
 class NetworkReport(BaseModel):
     mode: NetworkMode = NetworkMode.NONE
     attempts: list[NetworkAttempt] = Field(default_factory=list)
-    unavailable_reason: Optional[str] = None
+    unavailable_reason: str | None = None
 
 
 class ResourceReport(BaseModel):
@@ -266,7 +277,7 @@ class Report(BaseModel):
     monitors_unavailable: list[str] = Field(default_factory=list)
     risk: RiskReport = Field(default_factory=RiskReport)
     warnings: list[str] = Field(default_factory=list)
-    vm: Optional[dict] = None  # §8.1: {image_version, boot_ms} (microVM only)
-    replay: Optional[ReportReplay] = None  # how to repeat this run (D42)
+    vm: dict | None = None  # §8.1: {image_version, boot_ms} (microVM only)
+    replay: ReportReplay | None = None  # how to repeat this run (D42)
     sandboxlab_exit_code: int = 0
-    error: Optional[str] = None
+    error: str | None = None

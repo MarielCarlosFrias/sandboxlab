@@ -1,7 +1,5 @@
 """Unit tests: the observation layer (which data is used, which syscalls)."""
 
-import pytest
-
 from sandboxlab.monitor.syscalls import (
     filter_by_pid,
     filter_from_program_exec,
@@ -28,8 +26,8 @@ def test_the_program_lines_start_at_its_execve():
     """bwrap's own setup (as root) is not the program's behaviour."""
     text = filter_from_program_exec(LOG, "/sandbox/escape")
     assert 'execve("/usr/bin/bwrap"' not in text
-    assert "MS_REC|MS_SLAVE" not in text          # bwrap's own mounts
-    assert "mount(\"tmpfs\", \"/tmp\", \"tmpfs\", 0, NULL) = -1 EPERM" in text
+    assert "MS_REC|MS_SLAVE" not in text  # bwrap's own mounts
+    assert 'mount("tmpfs", "/tmp", "tmpfs", 0, NULL) = -1 EPERM' in text
 
 
 def test_filter_by_pid_keeps_only_that_pid():
@@ -99,7 +97,7 @@ def test_display_sharing_sets_the_software_renderer(tmp_path, monkeypatch):
     monkeypatch.setenv("XAUTHORITY", str(tmp_path / "nope"))
     ctx = _ctx(tmp_path)
     req = RunRequest(binary="/x/p", share_display=True)
-    args, env, notes = _display_sharing(req, ctx)
+    _args, env, notes = _display_sharing(req, ctx)
     assert env.get("LIBGL_ALWAYS_SOFTWARE") == "1"
     assert env.get("GALLIUM_DRIVER") == "llvmpipe"
     assert any("ENFRAQUECIDO" in n for n in notes)
@@ -113,7 +111,7 @@ def test_display_sharing_without_a_session_explains_itself(tmp_path, monkeypatch
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     ctx = _ctx(tmp_path)
     req = RunRequest(binary="/x/p", share_display=True)
-    args, env, notes = _display_sharing(req, ctx)
+    args, _env, notes = _display_sharing(req, ctx)
     assert args == []
     assert any("sessão gráfica" in n for n in notes)
 
@@ -124,8 +122,10 @@ def _ctx(tmp_path):
     (tmp_path / "input").mkdir(exist_ok=True)
     (tmp_path / "work").mkdir(exist_ok=True)
     return RunContext(
-        run_id="t", workdir=tmp_path,
-        sandbox_dir=tmp_path / "input", writable_dir=tmp_path / "work",
+        run_id="t",
+        workdir=tmp_path,
+        sandbox_dir=tmp_path / "input",
+        writable_dir=tmp_path / "work",
     )
 
 
@@ -139,9 +139,7 @@ def test_audio_sharing_is_opt_in(tmp_path, monkeypatch):
     args, notes = _audio_sharing(RunRequest(binary="/x/p"), ctx)
     assert args == [] and notes == []
 
-    args, notes = _audio_sharing(
-        RunRequest(binary="/x/p", share_audio=True), ctx
-    )
+    args, notes = _audio_sharing(RunRequest(binary="/x/p", share_audio=True), ctx)
     if Path("/dev/snd").is_dir():
         assert "/dev/snd" in args
         assert any("MICROFONE" in n for n in notes)
@@ -151,13 +149,13 @@ def test_audio_sharing_is_opt_in(tmp_path, monkeypatch):
 
 def test_memory_exhaustion_is_reported(tmp_path):
     """A bad_alloc in the output must be visible in the risk."""
+    from sandboxlab.backends.base import RawResult
     from sandboxlab.core.models import (
         Report,
         ReportIsolation,
         ReportRequest,
     )
     from sandboxlab.report.builder import finish_report
-    from sandboxlab.backends.base import RawResult
 
     report = Report(
         run_id="r1",
@@ -167,8 +165,12 @@ def test_memory_exhaustion_is_reported(tmp_path):
     )
     ctx = _ctx(tmp_path)
     raw = RawResult(
-        exit_code=134, signal=6, timed_out=False, stdout=b"",
-        stderr=b"terminate called: std::bad_alloc", wall_time_ms=10,
+        exit_code=134,
+        signal=6,
+        timed_out=False,
+        stdout=b"",
+        stderr=b"terminate called: std::bad_alloc",
+        wall_time_ms=10,
     )
     from sandboxlab.core.models import Profile
 

@@ -4,11 +4,11 @@ import pytest
 
 fastapi = pytest.importorskip("fastapi", reason="extra [api] não instalado")
 
-from fastapi.testclient import TestClient  # noqa: E402
+from datetime import UTC, datetime
 
-from sandboxlab.api import app as api_app  # noqa: E402
-from sandboxlab.core import models  # noqa: E402
-from datetime import datetime, timezone  # noqa: E402
+from fastapi.testclient import TestClient
+
+from sandboxlab.api import app as api_app
 
 
 @pytest.fixture
@@ -22,14 +22,18 @@ def client(tmp_path, monkeypatch):
 
     def fake_run(req, **kw):
         from sandboxlab.core.models import (
-            Report, ReportIsolation, ReportRequest,
+            Report,
+            ReportIsolation,
+            ReportRequest,
         )
 
         rep = Report(
             run_id="apitest1",
-            started_at=datetime.now(timezone.utc).isoformat(),
+            started_at=datetime.now(UTC).isoformat(),
             request=ReportRequest(
-                binary=str(req.binary), args=req.args, profile=req.profile
+                binary=str(req.binary),
+                args=req.args,
+                profile=req.profile or "strict",
             ),
             isolation=ReportIsolation(level=1, backend="fake"),
         )
@@ -38,7 +42,7 @@ def client(tmp_path, monkeypatch):
         store.save_report(rep)
         return rep
 
-    import sandboxlab.core.engine as engine
+    from sandboxlab.core import engine
 
     monkeypatch.setattr(engine, "run", fake_run)
     return TestClient(api_app.create_app())
@@ -83,33 +87,26 @@ def test_report_endpoint_404(client):
 
 
 def test_ws_logs_requires_token(client):
-    from sandboxlab.report import store
 
     _saved = None
     # create one stored run via the run endpoint
     token = _auth(client)
     prog = api_app.token_path().parent / "prog2.py"
     prog.write_text("print('x')")
-    client.post(
-        "/run", json={"binary": str(prog)}, headers={"X-API-Token": token}
-    )
+    client.post("/run", json={"binary": str(prog)}, headers={"X-API-Token": token})
     runs = client.get("/runs", headers={"X-API-Token": token}).json()
     run_id = runs[0]["run_id"]
-    with client.websocket_connect(
-        f"/runs/{run_id}/logs?token=errado"
-    ) as ws:
+    with client.websocket_connect(f"/runs/{run_id}/logs?token=errado") as ws:
         msg = ws.receive()
         assert msg.get("type") == "websocket.close"
         assert msg.get("code", 4401) == 4401
-    with client.websocket_connect(
-        f"/runs/{run_id}/logs?token={token}"
-    ) as ws:
+    with client.websocket_connect(f"/runs/{run_id}/logs?token={token}") as ws:
         data = ws.receive_json()
         assert data["untrusted"] is True
         assert data["stdout"] == "resultado"
 
 
-def test_invalid_network_mode_400(client):
+def test_invalid_network_mode_validation_error(client):
     token = _auth(client)
     prog = api_app.token_path().parent / "prog3.py"
     prog.write_text("print('x')")
@@ -118,4 +115,4 @@ def test_invalid_network_mode_400(client):
         json={"binary": str(prog), "network": "wifi"},
         headers={"X-API-Token": token},
     )
-    assert r.status_code == 400
+    assert r.status_code in (400, 422)

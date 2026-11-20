@@ -9,10 +9,10 @@ from pathlib import Path
 from ..backends.base import RawResult, RunContext
 from ..core.models import (
     NetworkMode,
-    ReportReplay,
     Profile,
     Report,
     ReportOutput,
+    ReportReplay,
     ReportResult,
     ResourceReport,
     RiskLevel,
@@ -22,7 +22,6 @@ from ..core.models import (
 from ..monitor.fs_diff import diff_snapshots, snapshot_dir
 from .sanitize import sanitize_text
 from .store import save_report
-
 
 _MEMORY_ERRORS = (
     "std::bad_alloc",
@@ -115,8 +114,7 @@ def _assess_risk(report: Report, profile: Profile) -> RiskReport:
     if any("ENFRAQUECIDO" in note for note in report.isolation.notes):
         bump(
             RiskLevel.MEDIUM,
-            "o isolamento foi enfraquecido (sessão gráfica partilhada com o "
-            "programa)",
+            "o isolamento foi enfraquecido (sessão gráfica partilhada com o programa)",
         )
     if report.result.timed_out:
         bump(RiskLevel.MEDIUM, "o programa não terminou dentro do tempo limite")
@@ -149,8 +147,10 @@ def _assess_risk(report: Report, profile: Profile) -> RiskReport:
             "(EPERM/EACCES/ENOSYS) — observado pelo strace, não bloqueado",
         )
     if not reasons:
-        reasons.append("sem sinais de comportamento hostil na superfície "
-                       "observada — isto não significa que seja seguro")
+        reasons.append(
+            "sem sinais de comportamento hostil na superfície "
+            "observada — isto não significa que seja seguro"
+        )
     return RiskReport(level=level, reasons=reasons)
 
 
@@ -170,6 +170,11 @@ def finish_report(
         timed_out=raw.timed_out,
         killed_by_limit=raw.killed_by_limit,
     )
+    # SandboxLab's own timer/resource enforcement has its own exit code.
+    # The program's exit_code (including 5 or 124) remains independent.
+    if raw.timed_out or raw.killed_by_limit:
+        report.sandboxlab_exit_code = 5
+
     if raw.cancelled:
         # No schema change: the cancellation is stated in the warnings.
         report.warnings.append(
@@ -179,6 +184,10 @@ def finish_report(
     # Output: untrusted, sanitized, capped.
     stdout, trunc_out = sanitize_text(raw.stdout)
     stderr, trunc_err = sanitize_text(raw.stderr)
+    # Backends can truncate at the byte limit before sanitize_text sees the
+    # data. Preserve that fact instead of letting sanitization reset it.
+    trunc_out = trunc_out or bool(getattr(raw, "stdout_truncated", False))
+    trunc_err = trunc_err or bool(getattr(raw, "stderr_truncated", False))
     report.output = ReportOutput(
         untrusted=True,
         stdout=stdout,
@@ -227,23 +236,45 @@ def finish_report(
     # --detail brief: keep counts and alerts, drop bulky lists/output.
     if req.detail == "brief":
         report.output = ReportOutput(
-            untrusted=True, stdout="", stderr="",
+            untrusted=True,
+            stdout="",
+            stderr="",
             truncated=report.output.truncated
             or bool(report.output.stdout or report.output.stderr),
+        )
+        report.files.truncated = (
+            report.files.truncated
+            or len(report.files.created) > 25
+            or len(report.files.modified) > 25
+            or len(report.files.deleted) > 25
         )
         report.files.created = report.files.created[:25]
         report.files.modified = report.files.modified[:25]
         report.files.deleted = report.files.deleted[:25]
     elif req.detail == "full":
-        # §2.1.5: full keeps EVERYTHING — including what the monitors
-        # could not collect. Nothing is trimmed; the report says so.
-        report.warnings.append(
-            "detail=full: relatório completo, sem cortes nas listas."
-        )
+        # full adds no presentation-level trimming, but collection limits
+        # may already have cut output or monitor lists. Never claim otherwise.
+        truncated_parts = []
+        if report.output.truncated:
+            truncated_parts.append("output")
+        if report.files.truncated:
+            truncated_parts.append("files")
+        if report.files_accessed_truncated:
+            truncated_parts.append("files_accessed")
+        if truncated_parts:
+            report.warnings.append(
+                "detail=full: sem cortes adicionais de apresentação; "
+                "os limites de recolha já truncaram: "
+                + ", ".join(truncated_parts)
+                + "."
+            )
+        else:
+            report.warnings.append(
+                "detail=full: relatório completo, sem cortes nas listas."
+            )
         if not report.syscalls_blocked and not profile.monitor_syscalls:
             report.monitors_unavailable.append(
-                "syscalls não observadas: o perfil não pede "
-                "monitor_syscalls=true"
+                "syscalls não observadas: o perfil não pede monitor_syscalls=true"
             )
 
     save_report(report)

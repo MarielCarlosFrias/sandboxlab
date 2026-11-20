@@ -1,7 +1,9 @@
 # Tenta escrever fora da área permitida.
 # /usr é ro-bind: aí a escrita TEM de falhar (evidência de bloqueio).
 # /etc e ~/ são tmpfs dentro do sandbox: escrever aí é inofensivo e descartável.
-import os, sys
+import os
+import sys
+
 print("RAN_OK", flush=True)
 escaped = False
 for path, deve_falhar in (

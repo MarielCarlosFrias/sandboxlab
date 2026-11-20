@@ -62,8 +62,7 @@ def safe_member_name(name: str) -> str:
     if base != name:
         # Keep the original name only when it is already a bare file name.
         raise ProtocolError(
-            f"O ficheiro de entrada tem de ser um nome simples (sem "
-            f"caminhos): {name!r}"
+            f"O ficheiro de entrada tem de ser um nome simples (sem caminhos): {name!r}"
         )
     return base
 

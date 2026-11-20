@@ -1,7 +1,8 @@
 """Integration tests: real runs through core.run (spec phases 3-4, 19)."""
 
-import pytest
 from pathlib import Path
+
+import pytest
 
 from sandboxlab.core.engine import run as core_run
 from sandboxlab.core.models import RunRequest
@@ -15,7 +16,6 @@ HELLO = 'import sys; print("olá"); print("erro", file=sys.stderr)'
 @pytest.fixture
 def hello(tmp_path, monkeypatch):
     from sandboxlab.report import store
-    from sandboxlab.core import config
 
     monkeypatch.setattr(store, "runs_dir", lambda: tmp_path / "runs")
     prog = tmp_path / "hello.py"
@@ -58,10 +58,7 @@ def test_no_residue_after_run(hello, tmp_path, monkeypatch):
     prog.write_text("open('/work/f.txt','w').write('x')")
     report = core_run(RunRequest(binary=prog))
     after = set(Path("/tmp").iterdir())
-    leftover = {
-        p for p in (after - before)
-        if p.name.startswith("sandboxlab-")
-    }
+    leftover = {p for p in (after - before) if p.name.startswith("sandboxlab-")}
     assert not leftover
     assert any(f.path == "f.txt" for f in report.files.created)
 

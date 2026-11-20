@@ -1,5 +1,6 @@
 """Unit tests: staging cache (fase 8) + light mode + writable paths."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -21,8 +22,10 @@ def _ctx(tmp_path) -> RunContext:
     (tmp_path / "input").mkdir(exist_ok=True)
     (tmp_path / "work").mkdir(exist_ok=True)
     ctx = RunContext(
-        run_id="t1", workdir=tmp_path,
-        sandbox_dir=tmp_path / "input", writable_dir=tmp_path / "work",
+        run_id="t1",
+        workdir=tmp_path,
+        sandbox_dir=tmp_path / "input",
+        writable_dir=tmp_path / "work",
     )
     ctx.extra["program_argv"] = ["/sandbox/prog"]
     return ctx
@@ -34,11 +37,11 @@ def _req(tmp_path, **kw) -> RunRequest:
     return RunRequest(binary=binary, **kw)
 
 
-def test_cache_reuses_hardlinks(cache_root, tmp_path):
+def test_cache_reuses_content_with_private_inodes(cache_root, tmp_path):
     req = _req(tmp_path)
     dest1 = tmp_path / "d1"
     dest1.mkdir()
-    staging.stage_with_cache(req.binary, [], dest1)
+    key = staging.stage_with_cache(req.binary, [], dest1)
     assert cache_root.is_dir() and len(list(cache_root.iterdir())) == 1
 
     dest2 = tmp_path / "d2"
@@ -46,8 +49,63 @@ def test_cache_reuses_hardlinks(cache_root, tmp_path):
     staging.stage_with_cache(req.binary, [], dest2)  # same content
 
     staged = dest2 / "prog"
+    cached = cache_root / key / "prog"
     assert staged.is_file()
-    assert staged.stat().st_nlink >= 2  # hardlink to the cached inode
+    assert staged.read_bytes() == req.binary.read_bytes()
+    assert not os.path.samestat(req.binary.stat(), cached.stat())
+    assert not os.path.samestat(cached.stat(), staged.stat())
+    assert not os.path.samestat(req.binary.stat(), staged.stat())
+
+
+def test_staging_chmod_preserves_original_and_cache_modes(cache_root, tmp_path):
+    """Regression: the backend chmod must only change its private copy."""
+    req = _req(tmp_path)
+    req.binary.chmod(0o640)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+
+    key = staging.stage_with_cache(req.binary, [], dest)
+    staged = dest / "prog"
+    cached = cache_root / key / "prog"
+    staged.chmod(0o755)  # exactly what the bwrap backend does next
+
+    assert req.binary.stat().st_mode & 0o777 == 0o640
+    assert cached.stat().st_mode & 0o777 == 0o640
+    assert staged.stat().st_mode & 0o777 == 0o755
+
+
+def test_staging_replaces_a_preexisting_hardlink_before_chmod(cache_root, tmp_path):
+    req = _req(tmp_path)
+    req.binary.chmod(0o640)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    os.link(req.binary, dest / "prog")
+
+    key = staging.stage_with_cache(req.binary, [], dest)
+    (dest / "prog").chmod(0o755)
+
+    assert req.binary.stat().st_mode & 0o777 == 0o640
+    assert (cache_root / key / "prog").stat().st_mode & 0o777 == 0o640
+
+
+def test_staging_replaces_symlink_without_touching_external_mode(cache_root, tmp_path):
+    req = _req(tmp_path)
+    req.binary.chmod(0o640)
+    external = tmp_path / "external"
+    external.write_text("não alterar")
+    external.chmod(0o600)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    (dest / "prog").symlink_to(external)
+
+    staging.stage_with_cache(req.binary, [], dest)
+    (dest / "prog").chmod(0o755)
+
+    assert not (dest / "prog").is_symlink()
+    assert (dest / "prog").read_bytes() == req.binary.read_bytes()
+    assert external.read_text() == "não alterar"
+    assert external.stat().st_mode & 0o777 == 0o600
+    assert req.binary.stat().st_mode & 0o777 == 0o640
 
 
 def test_cache_different_content_new_entry(cache_root, tmp_path):
@@ -78,9 +136,7 @@ def test_prune_keeps_lru(cache_root, tmp_path, monkeypatch):
     for i in range(4):
         d = tmp_path / f"run{i}"
         d.mkdir()
-        staging.stage_with_cache(
-            _req(tmp_path, content=f"v{i}".encode()).binary, [], d
-        )
+        staging.stage_with_cache(_req(tmp_path, content=f"v{i}".encode()).binary, [], d)
     assert len(list(cache_root.iterdir())) <= 2
 
 
@@ -169,9 +225,7 @@ def test_parallel_staging_never_loses_files(cache_root, tmp_path):
         dests.append(d)
 
     with ThreadPoolExecutor(4) as pool:
-        list(pool.map(
-            lambda d: staging.stage_with_cache(req.binary, [], d), dests
-        ))
+        list(pool.map(lambda d: staging.stage_with_cache(req.binary, [], d), dests))
 
     for d in dests:
         assert (d / req.binary.name).is_file(), f"staging perdeu o ficheiro em {d}"

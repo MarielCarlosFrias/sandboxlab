@@ -33,16 +33,32 @@ def fake_env(tmp_path, monkeypatch):
     prog.write_text("print('x')")
 
     caps = Capabilities(
-        platform="linux", bwrap=True, bwrap_works=True, cgroups_v2=True,
-        seccomp=True, ram_total_mb=8000, ram_available_mb=4000, cpu_count=4,
+        platform="linux",
+        bwrap=True,
+        bwrap_works=True,
+        cgroups_v2=True,
+        seccomp=True,
+        ram_total_mb=8000,
+        ram_available_mb=4000,
+        cpu_count=4,
     )
     monkeypatch.setattr(engine.probe, "get_capabilities", lambda refresh=False: caps)
     monkeypatch.setattr(
-        engine, "select_backend",
+        engine,
+        "select_backend",
         lambda caps, profile, allow_weak=False: fake,
     )
     monkeypatch.setattr(engine.config, "is_root", lambda: False)
     return fake, prog
+
+
+def _target(tmp_path, prog, kind):
+    if kind == "file":
+        return prog
+    root = tmp_path / "bundle"
+    root.mkdir()
+    (root / "run.sh").write_text("script")
+    return root
 
 
 def test_run_uses_single_entry_point(fake_env):
@@ -70,12 +86,60 @@ def test_validation_rejects_dotdot(fake_env):
         engine.run(RunRequest(binary="../fora"))
 
 
-def test_validation_rejects_root(fake_env, monkeypatch):
+@pytest.mark.parametrize("kind", ["file", "bundle"])
+def test_validation_rejects_root(fake_env, monkeypatch, tmp_path, kind):
     _, prog = fake_env
     monkeypatch.setattr(engine.config, "is_root", lambda: True)
+    target = _target(tmp_path, prog, kind)
     with pytest.raises(InvalidRequestError) as exc:
-        engine.run(RunRequest(binary=prog))
+        engine.run(RunRequest(binary=target))
     assert "root" in exc.value.message
+
+
+def test_validation_rejects_binary_symlink_before_resolve(fake_env, tmp_path):
+    _, prog = fake_env
+    link = tmp_path / "program-link"
+    link.symlink_to(prog)
+
+    with pytest.raises(InvalidRequestError, match="Ligações simbólicas"):
+        engine.run(RunRequest(binary=link))
+
+
+@pytest.mark.parametrize("kind", ["file", "bundle"])
+def test_validation_rejects_missing_input_for_file_and_bundle(fake_env, tmp_path, kind):
+    _, prog = fake_env
+    target = _target(tmp_path, prog, kind)
+    with pytest.raises(InvalidRequestError, match="Ficheiro de entrada"):
+        engine.run(RunRequest(binary=target, input_files=[tmp_path / "missing-input"]))
+
+
+@pytest.mark.parametrize("kind", ["file", "bundle"])
+def test_validation_rejects_input_symlink_for_file_and_bundle(fake_env, tmp_path, kind):
+    _, prog = fake_env
+    target = _target(tmp_path, prog, kind)
+    external = tmp_path / "external-input"
+    external.write_text("secret")
+    external.chmod(0o600)
+    link = tmp_path / "input-link"
+    link.symlink_to(external)
+
+    with pytest.raises(InvalidRequestError, match="Ligações simbólicas"):
+        engine.run(RunRequest(binary=target, input_files=[link]))
+    assert external.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("kind", ["file", "bundle"])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("memory_mb", 8), ("cpu_percent", 0), ("cpu_percent", 401)],
+)
+def test_validation_rejects_limits_for_file_and_bundle(
+    fake_env, tmp_path, kind, field, value
+):
+    _, prog = fake_env
+    target = _target(tmp_path, prog, kind)
+    with pytest.raises(InvalidRequestError):
+        engine.run(RunRequest(binary=target, **{field: value}))
 
 
 def test_run_refuses_when_backend_too_weak(fake_env, monkeypatch):
@@ -86,7 +150,8 @@ def test_run_refuses_when_backend_too_weak(fake_env, monkeypatch):
         isolation_level = 4
 
     monkeypatch.setattr(
-        engine, "select_backend",
+        engine,
+        "select_backend",
         lambda caps, profile, allow_weak=False: WeakBackend(),
     )
     with pytest.raises(IsolationUnavailableError) as exc:
@@ -97,6 +162,47 @@ def test_run_refuses_when_backend_too_weak(fake_env, monkeypatch):
 def test_profile_timeout_applies(fake_env):
     fake, prog = fake_env
     report = engine.run(RunRequest(binary=prog))  # timeout_s=30 default
-    req_usado, profile = fake.calls[0]
+    _req_usado, profile = fake.calls[0]
     assert profile.timeout_s >= 1
     assert report.request.profile == "strict"
+
+
+def test_adaptive_memory_is_clamped_after_defaults(fake_env):
+    """A None default must not bypass a tighter MCP/API settings override."""
+    fake, prog = fake_env
+
+    engine.run(
+        RunRequest(binary=prog, memory_mb=None),
+        settings_overrides={"max_memory_mb": 512},
+    )
+
+    req_usado, _profile = fake.calls[0]
+    assert req_usado.memory_mb == 512  # adaptive value would be 1000 MB
+
+
+def test_output_cap_uses_effective_settings_without_weakening_profile(
+    fake_env, monkeypatch
+):
+    fake, prog = fake_env
+    profile_cap = engine.get_profile(
+        "strict", allow_weak_isolation=False
+    ).max_output_bytes
+
+    engine.run(
+        RunRequest(binary=prog),
+        settings_overrides={"max_output_bytes": 123},
+    )
+    assert fake.calls[0][1].max_output_bytes == 123
+
+    # Even already-effective settings with a higher ceiling cannot weaken
+    # the profile. Inject them directly so this is independent of the
+    # settings override validation policy.
+    from sandboxlab.core.settings import Settings
+
+    monkeypatch.setattr(
+        Settings,
+        "load",
+        classmethod(lambda cls: Settings(max_output_bytes=profile_cap + 1000)),
+    )
+    engine.run(RunRequest(binary=prog))
+    assert fake.calls[1][1].max_output_bytes == profile_cap

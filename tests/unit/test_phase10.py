@@ -9,8 +9,12 @@ from pathlib import Path
 
 import pytest
 
+from sandboxlab.backends.windows_sandbox import (
+    build_wsb_content,
+    sandbox_command,
+)
 from sandboxlab.backends.wsl import build_wsl_command, wsl_conf_text
-from sandboxlab.core.models import (  # noqa: E402
+from sandboxlab.core.models import (
     Capabilities,
     Profile,
     Report,
@@ -18,11 +22,6 @@ from sandboxlab.core.models import (  # noqa: E402
     ReportRequest,
     RunRequest,
 )
-from sandboxlab.backends.windows_sandbox import (
-    build_wsb_content,
-    sandbox_command,
-)
-
 
 # --- WSL2 + bwrap (§8.2) ------------------------------------------------------
 
@@ -46,23 +45,25 @@ def test_build_wsl_command_uses_exec_not_shell():
 def test_bwrap_inner_without_status_fd():
     from sandboxlab.backends.base import RunContext
     from sandboxlab.backends.bwrap import build_bwrap_command
-    from sandboxlab.core.models import Profile, RunRequest
+    from sandboxlab.core.models import RunRequest
 
     tmp = Path("/tmp/x-não-existe")
     tmp.mkdir(parents=True, exist_ok=True)
     (tmp / "input").mkdir(exist_ok=True)
     (tmp / "work").mkdir(exist_ok=True)
     ctx = RunContext(
-        run_id="t", workdir=tmp,
-        sandbox_dir=tmp / "input", writable_dir=tmp / "work",
+        run_id="t",
+        workdir=tmp,
+        sandbox_dir=tmp / "input",
+        writable_dir=tmp / "work",
     )
     ctx.extra["program_argv"] = ["/sandbox/prog"]
     binary = tmp / "prog"
     binary.write_bytes(b"\x7fELF")
     req = RunRequest(binary=binary)
     cmd = build_bwrap_command(req, ctx, Profile(name="strict"), status_fd=None)
-    assert "--json-status-fd" not in cmd          # WSL: fds don't cross wsl.exe
-    assert "--unshare-all" in cmd                  # §8.3 hardening intact
+    assert "--json-status-fd" not in cmd  # WSL: fds don't cross wsl.exe
+    assert "--unshare-all" in cmd  # §8.3 hardening intact
 
 
 def test_wsl_backend_level_and_registration():
@@ -71,7 +72,6 @@ def test_wsl_backend_level_and_registration():
     b = WslBackend()
     assert b.isolation_level == 1
     # on Linux there is no wsl.exe → never available
-    from sandboxlab.core.models import Capabilities
 
     caps = Capabilities(platform="win32", wsl2=True)
     if not sys.platform.startswith("win"):
@@ -98,8 +98,8 @@ def test_wsb_input_readonly_output_writable():
 
 def test_wsb_escapes_xml_in_command():
     xml = build_wsb_content(r"C:\in", r"C:\out", 'cmd /c "a<b>&c"')
-    assert "a<b>&c" not in xml                    # raw < > & would break the XML
-    assert "a&lt;b&gt;&amp;c" in xml              # XML-escaped form present
+    assert "a<b>&c" not in xml  # raw < > & would break the XML
+    assert "a&lt;b&gt;&amp;c" in xml  # XML-escaped form present
 
 
 def test_sandbox_command_captures_output():
@@ -119,7 +119,6 @@ def test_sandbox_command_with_interpreter():
 
 def test_job_objects_never_available_on_linux():
     from sandboxlab.backends.job_objects import JobObjectsBackend
-    from sandboxlab.core.models import Capabilities
 
     if sys.platform.startswith("win"):
         pytest.skip("teste de ausência só corre fora do Windows")
@@ -138,8 +137,9 @@ def test_windows_registry_order_and_availability(monkeypatch):
     monkeypatch.setattr(_shutil, "which", lambda name: None)
     # must not crash even with no wsl.exe/qemu/pywin32 present
     result = backends._available_backends(
-        __import__("sandboxlab.core.models", fromlist=["Capabilities"])
-        .Capabilities(platform="win32")
+        __import__("sandboxlab.core.models", fromlist=["Capabilities"]).Capabilities(
+            platform="win32"
+        )
     )
     assert result == []  # fail closed: nothing available, nothing selected
 
@@ -151,7 +151,7 @@ def test_detect_pe_and_batch(tmp_path):
     from sandboxlab.backends.bwrap import detect_program_kind, program_argv
 
     exe = tmp_path / "prog.exe"
-    exe.write_bytes(b"MZ" + b"\x90\x00" * 20)   # PE/COFF header
+    exe.write_bytes(b"MZ" + b"\x90\x00" * 20)  # PE/COFF header
     assert detect_program_kind(exe) == "pe"
 
     bat = tmp_path / "go.bat"
@@ -179,22 +179,26 @@ def test_wsl_refuses_windows_programs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(wslmod.shutil, "which", lambda n: "wsl.exe")
     monkeypatch.setattr(
-        wslmod, "_wsl",
+        wslmod,
+        "_wsl",
         lambda args, timeout_s=30, stdin_data=None: type(
             "P", (), {"returncode": 0, "stdout": b"", "stderr": b""}
         )(),
     )
-    caps = __import__(
-        "sandboxlab.core.models", fromlist=["Capabilities"]
-    ).Capabilities(platform="win32", wsl2=True)
+    caps = __import__("sandboxlab.core.models", fromlist=["Capabilities"]).Capabilities(
+        platform="win32", wsl2=True
+    )
 
     with pytest.raises(InvalidRequestError) as excinfo:
         backend.execute(
-            req, caps, __import__(
-                "sandboxlab.core.models", fromlist=["Profile"]
-            ).Profile(name="strict"),
+            req,
+            caps,
+            __import__("sandboxlab.core.models", fromlist=["Profile"]).Profile(
+                name="strict"
+            ),
             __import__(
-                "sandboxlab.core.models", fromlist=["Report", "ReportIsolation", "ReportRequest"]
+                "sandboxlab.core.models",
+                fromlist=["Report", "ReportIsolation", "ReportRequest"],
             ).Report(
                 run_id="t10",
                 started_at="2026-01-01T00:00:00+00:00",
@@ -213,10 +217,7 @@ def test_wsl_refuses_windows_programs(tmp_path, monkeypatch):
 def test_wsb_accepts_pe(tmp_path, monkeypatch):
     """Windows Sandbox must now ACCEPT .exe (the whole point of the fix)."""
     from sandboxlab.backends.windows_sandbox import (
-        WindowsSandboxBackend, _InstanceLock, windows_sandbox_exe,
-    )
-    from sandboxlab.core.models import (
-        Capabilities, Profile, Report, ReportIsolation, ReportRequest,
+        WindowsSandboxBackend,
     )
 
     exe = tmp_path / "prog.exe"
@@ -236,10 +237,16 @@ def test_wsb_accepts_pe(tmp_path, monkeypatch):
 
     class FakeProc:
         returncode = 0
-        stdout = b""
-        stderr = b""
+        pid = 1234
 
-    monkeypatch.setattr(wsbmod.subprocess, "run", lambda *a, **k: FakeProc())
+        def communicate(self, timeout=None):
+            assert timeout is not None
+            return b"", b""
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(wsbmod.subprocess, "Popen", lambda *a, **k: FakeProc())
     report = Report(
         run_id="wsb1",
         started_at="2026-01-01T00:00:00+00:00",
@@ -247,7 +254,9 @@ def test_wsb_accepts_pe(tmp_path, monkeypatch):
         isolation=ReportIsolation(level=2, backend="windows-sandbox"),
     )
     out = WindowsSandboxBackend().execute(
-        req, Capabilities(platform="win32", windows_sandbox=True),
-        Profile(name="strict"), report,
+        req,
+        Capabilities(platform="win32", windows_sandbox=True),
+        Profile(name="strict", max_processes=0),
+        report,
     )
     assert out.result.exit_code is None  # honest: WSB does not propagate

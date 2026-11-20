@@ -14,15 +14,14 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _isolate_run_store(tmp_path, monkeypatch):
-    """Safety net (spec §8.4.5): NO test may touch the real data dir.
+def _isolate_run_store(tmp_path, monkeypatch, request):
+    """Keep reports and settings temporary without hiding a real VM.
 
-    Modules bound config helpers at import time
-    (`from ..core.config import runs_dir`), so patching config alone is not
-    enough: this fixture repoints config AND every module-level binding to
-    tmp_path. Test-specific patches still override this fixture (they run
-    afterwards), and new tests are isolated by default — the root-cause
-    fix for "Read-only file system: ~/.local/share/sandboxlab/...".
+    Modules bind config helpers at import time, so patching config alone is
+    not enough: repoint config AND every module-level binding to tmp_path.
+    The exception is deliberate: ``needs_vm`` tests must see the installed
+    image, the real probe/cache and the real CID-lock directory. Their run
+    reports, logs, settings and staging data still stay in ``tmp_path``.
     """
     from sandboxlab import probe as probe_mod
     from sandboxlab.backends import qemu_vm, windows_sandbox
@@ -34,25 +33,37 @@ def _isolate_run_store(tmp_path, monkeypatch):
 
     base = tmp_path / "data"
     (base / "runs").mkdir(parents=True)
-    # config functions themselves (call-time imports resolve here)
-    monkeypatch.setattr(config, "data_dir", lambda: base)
+    needs_real_vm = request.node.get_closest_marker("needs_vm") is not None
+
+    # config functions themselves (call-time imports resolve here). Do not
+    # replace data_dir for real-VM tests: config.vm_dir() and the probe cache
+    # derive from it. runs_dir remains temporary in either mode.
+    if not needs_real_vm:
+        monkeypatch.setattr(config, "data_dir", lambda: base)
+        monkeypatch.setattr(config, "vm_dir", lambda: base / "vm")
+        monkeypatch.setattr(
+            config, "probe_cache_path", lambda: base / "probe_cache.json"
+        )
     monkeypatch.setattr(config, "runs_dir", lambda: base / "runs")
-    monkeypatch.setattr(config, "vm_dir", lambda: base / "vm")
-    monkeypatch.setattr(config, "probe_cache_path",
-                        lambda: base / "probe_cache.json")
     monkeypatch.setattr(config, "mcp_config_path", lambda: base / "mcp.json")
-    # module-level bindings (evaluated at import time)
-    for module, name, target in (
+
+    # Module-level bindings (evaluated at import time). VM paths and the
+    # probe cache are intentionally left untouched only for needs_vm.
+    bindings = [
         (store, "runs_dir", base / "runs"),
         (staging, "data_dir", base),
         (settings, "config_dir", base / "config"),
-        (probe_mod, "probe_cache_path", base / "probe_cache.json"),
         (tools, "mcp_config_path", base / "mcp.json"),
         (profiles_loader, "user_profiles_dir", base / "config" / "profiles"),
-        (vm_build, "vm_dir", base / "vm"),
-        (qemu_vm, "vm_dir", base / "vm"),
         (windows_sandbox, "data_dir", base),
-    ):
+    ]
+    if not needs_real_vm:
+        bindings += [
+            (probe_mod, "probe_cache_path", base / "probe_cache.json"),
+            (vm_build, "vm_dir", base / "vm"),
+            (qemu_vm, "vm_dir", base / "vm"),
+        ]
+    for module, name, target in bindings:
         if hasattr(module, name):
             monkeypatch.setattr(
                 module, name, lambda target=target: target, raising=False
@@ -61,8 +72,7 @@ def _isolate_run_store(tmp_path, monkeypatch):
     try:
         from sandboxlab.core import runlog
 
-        monkeypatch.setattr(runlog, "runs_dir", lambda: base / "runs",
-                            raising=False)
+        monkeypatch.setattr(runlog, "runs_dir", lambda: base / "runs", raising=False)
     except ImportError:  # pragma: no cover
         pass
 
@@ -74,10 +84,21 @@ def bwrap_functional() -> bool:
     try:
         return (
             subprocess.run(
-                ["bwrap", "--unshare-all", "--ro-bind", "/", "/",
-                 "--tmpfs", "/tmp", "--", "true"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                [
+                    "bwrap",
+                    "--unshare-all",
+                    "--ro-bind",
+                    "/",
+                    "/",
+                    "--tmpfs",
+                    "/tmp",
+                    "--",
+                    "true",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
                 timeout=10,
+                check=False,
             ).returncode
             == 0
         )
@@ -85,42 +106,51 @@ def bwrap_functional() -> bool:
         return False
 
 
-def _vm_functional() -> bool:
-    """True only when a microVM can actually boot (KVM + qemu + image)."""
-    import shutil
+def _vm_unavailable_reason() -> str | None:
+    """Explain missing real-VM prerequisites; never boot the VM here."""
+    import os
     import sys
 
     if not sys.platform.startswith("linux"):
-        return False
+        return "microVM de teste requer Linux com KVM"
     if shutil.which("qemu-system-x86_64") is None:
-        return False
+        return "qemu-system-x86_64 indisponível"
+    if not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        return "KVM indisponível ou sem permissões de leitura/escrita em /dev/kvm"
     try:
-        import os
-
-        if not os.access("/dev/kvm", os.R_OK | os.W_OK):
-            return False
-    except OSError:
-        return False
-    try:
+        from sandboxlab.backends.qemu_vm import image_dir, initrd_path
         from sandboxlab.probe import get_capabilities
 
-        caps = get_capabilities(refresh=False)
-        return bool(caps.vm_installed)
-    except Exception:
-        return False
+        # Refresh avoids a stale cache hiding an image installed after the
+        # previous probe. This probes capabilities; it does not start QEMU.
+        caps = get_capabilities(refresh=True)
+        if not caps.vm_installed:
+            return "imagem da microVM indisponível (corre: sandboxlab vm install)"
+        image = image_dir(caps)
+        if image is None:
+            return "imagem da microVM sem image.json"
+        if not (image / "vmlinuz").is_file() or not initrd_path(image).is_file():
+            return f"imagem da microVM incompleta em {image}"
+    except Exception as exc:  # noqa: BLE001 -- indisponibilidade vira skip explícito
+        return f"probe da microVM falhou: {exc}"
+    return None
 
 
 def pytest_collection_modifyitems(config, items):
     """Auto-skip by capability: needs_bwrap / needs_vm (never silently):
     skipped counts are always reported (spec §8.4.3)."""
     bwrap_ok = bwrap_functional()
-    vm_ok = _vm_functional()
+    vm_reason = (
+        _vm_unavailable_reason()
+        if any("needs_vm" in item.keywords for item in items)
+        else None
+    )
     for item in items:
         if "needs_bwrap" in item.keywords and not bwrap_ok:
-            item.add_marker(pytest.mark.skip(
-                reason="bwrap sem permissões de namespace nesta máquina"
-            ))
-        if "needs_vm" in item.keywords and not vm_ok:
-            item.add_marker(pytest.mark.skip(
-                reason="microVM indisponível (KVM/qemu/imagem em falta)"
-            ))
+            item.add_marker(
+                pytest.mark.skip(
+                    reason="bwrap sem permissões de namespace nesta máquina"
+                )
+            )
+        if "needs_vm" in item.keywords and vm_reason is not None:
+            item.add_marker(pytest.mark.skip(reason=vm_reason))

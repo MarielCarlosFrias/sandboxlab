@@ -21,6 +21,7 @@ def _run_quiet(cmd: list[str], timeout: int = 15) -> int:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=timeout,
+            check=False,
         ).returncode
     except (OSError, subprocess.TimeoutExpired):
         return -1
@@ -35,18 +36,25 @@ def _wsl2_available() -> bool:
 def _windows_sandbox_available() -> bool:
     # WindowsSandbox.exe exists when the optional feature is enabled.
     sysroot = os.environ.get("SystemRoot", r"C:\Windows")
-    return os.path.isfile(
-        os.path.join(sysroot, "System32", "WindowsSandbox.exe")
-    )
+    return os.path.isfile(os.path.join(sysroot, "System32", "WindowsSandbox.exe"))
 
 
 def _whpx_available() -> bool:
     # VM Platform feature = WHPX.
     out = subprocess.run(
-        ["powershell", "-NoProfile", "-Command",
-         "(Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform)"
-         ".State"],
-        capture_output=True, text=True, timeout=30,
+        [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            (
+                "(Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform)"
+                ".State"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
     )
     return out.returncode == 0 and "Enabled" in out.stdout
 
@@ -61,7 +69,8 @@ def _edition() -> str:
 def _ram_mb() -> tuple[int, int]:
     class MEMORYSTATUSEX(ctypes.Structure):
         _fields_ = [
-            ("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+            ("dwLength", ctypes.c_ulong),
+            ("dwMemoryLoad", ctypes.c_ulong),
             ("ullTotalPhys", ctypes.c_ulonglong),
             ("ullAvailPhys", ctypes.c_ulonglong),
             ("ullTotalPageFile", ctypes.c_ulonglong),
@@ -80,7 +89,7 @@ def _ram_mb() -> tuple[int, int]:
 def _is_admin() -> bool:
     try:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except Exception:
+    except (AttributeError, OSError, TypeError, ValueError):
         return False
 
 

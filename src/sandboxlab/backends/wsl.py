@@ -19,7 +19,9 @@ import shutil
 import subprocess
 import time
 from pathlib import PurePosixPath
+from typing import Any
 
+from ..core.errors import InternalError, InvalidRequestError
 from ..core.models import (
     Capabilities,
     NetworkMode,
@@ -27,10 +29,15 @@ from ..core.models import (
     Report,
     RunRequest,
 )
-from ..core.errors import InternalError, InvalidRequestError
-from .base import RawResult, RunContext, reject_bundle, timeout_of
-from .bwrap import build_bwrap_command, program_argv, detect_program_kind
-from typing import Any
+from .base import (
+    RawResult,
+    RunContext,
+    communicate_bounded,
+    reject_bundle,
+    timeout_of,
+    truncate_output,
+)
+from .bwrap import build_bwrap_command, detect_program_kind, program_argv
 
 DISTRO = "sandboxlab"
 _REMOTE_BASE = "/tmp/sandboxlab"
@@ -56,13 +63,15 @@ def build_wsl_command(argv: list[str], distro: str = DISTRO) -> list[str]:
     return ["wsl.exe", "-d", distro, "--exec", *argv]
 
 
-def _wsl(distro_argv: list[str], timeout_s: int = 30,
-         stdin_data: bytes | None = None) -> subprocess.CompletedProcess:
+def _wsl(
+    distro_argv: list[str], timeout_s: int = 30, stdin_data: bytes | None = None
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         build_wsl_command(distro_argv),
         input=stdin_data,
         capture_output=True,
         timeout=timeout_s,
+        check=False,
     )
 
 
@@ -73,11 +82,39 @@ def remote_available(caps: Capabilities, tool: str) -> bool:
     try:
         proc = subprocess.run(
             build_wsl_command(["which", tool]),
-            capture_output=True, timeout=15,
+            capture_output=True,
+            timeout=15,
+            check=False,
         )
         return proc.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def _validate_options(req: RunRequest, profile: Profile) -> None:
+    network = req.network or profile.network
+    if network in (NetworkMode.LOOPBACK, NetworkMode.PROXY_LOG):
+        raise InvalidRequestError(
+            f"O modo de rede '{network.value}' não está implementado no "
+            "backend WSL2+bwrap; sem proxy/log ou loopback configurado, "
+            "recuso executar. Usa 'none' ou 'allow'."
+        )
+    monitor = bool(req.monitor_syscalls or profile.monitor_syscalls)
+    if req.light and monitor:
+        raise InvalidRequestError(
+            "light=true é incompatível com monitor_syscalls no backend WSL2."
+        )
+    unsupported = []
+    if req.fs_writable_paths:
+        unsupported.append("fs_writable_paths (pastas do host Windows)")
+    if req.share_display:
+        unsupported.append("share_display")
+    if req.share_audio:
+        unsupported.append("share_audio")
+    if unsupported:
+        raise InvalidRequestError(
+            "Opções não suportadas pelo backend WSL2+bwrap: " + ", ".join(unsupported)
+        )
 
 
 class WslBackend:
@@ -88,9 +125,7 @@ class WslBackend:
         if shutil.which("wsl.exe") is None or not caps.wsl2:
             return False
         try:
-            return (
-                _wsl(["true"], timeout_s=15).returncode == 0
-            )
+            return _wsl(["true"], timeout_s=15).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             return False
 
@@ -103,6 +138,7 @@ class WslBackend:
         settings: Any = None,
     ) -> Report:
         # §8.3.3 program classification (host side; same bytes).
+        _validate_options(req, profile)
         reject_bundle(req)
         kind = detect_program_kind(req.binary)
         if kind in ("pe", "batch"):
@@ -118,7 +154,7 @@ class WslBackend:
         remote = f"{_REMOTE_BASE}-{report.run_id}"
         ctx = RunContext(
             run_id=report.run_id,
-            workdir=PurePosixPath(remote),          # distro-side paths
+            workdir=PurePosixPath(remote),  # distro-side paths
             sandbox_dir=PurePosixPath(f"{remote}/input"),
             writable_dir=PurePosixPath(f"{remote}/work"),
         )
@@ -129,7 +165,7 @@ class WslBackend:
             self._push(req, ctx)
             ctx.extra["fs_snapshot_before"] = self._snapshot(ctx)
 
-            raw = self._run_isolated(req, ctx, profile, caps)
+            raw = self._run_isolated(req, ctx, profile, caps, settings)
             after = self._remote_files(ctx)
             from ..monitor.fs_diff import diff_snapshots
 
@@ -148,10 +184,13 @@ class WslBackend:
     # -- preparation -------------------------------------------------------
 
     def _setup_dirs(self, ctx: RunContext) -> None:
-        proc = _wsl([
-            "sh", "-c",
-            f"mkdir -p '{ctx.sandbox_dir}' '{ctx.writable_dir}' && chmod 700 '{ctx.writable_dir}'",
-        ])
+        proc = _wsl(
+            [
+                "sh",
+                "-c",
+                f"mkdir -p '{ctx.sandbox_dir}' '{ctx.writable_dir}' && chmod 700 '{ctx.writable_dir}'",
+            ]
+        )
         if proc.returncode != 0:
             raise InternalError(
                 "Não consegui preparar as pastas na distro WSL: "
@@ -166,7 +205,8 @@ class WslBackend:
             b64 = base64.b64encode(data)
             dest = ctx.sandbox_dir / f.name
             proc = _wsl(
-                ["sh", "-c", f"base64 -d > '{dest}'"], stdin_data=b64,
+                ["sh", "-c", f"base64 -d > '{dest}'"],
+                stdin_data=b64,
                 timeout_s=60,
             )
             if proc.returncode != 0:
@@ -180,30 +220,47 @@ class WslBackend:
     # -- execution ---------------------------------------------------------
 
     def _run_isolated(
-        self, req: RunRequest, ctx: RunContext, profile: Profile,
+        self,
+        req: RunRequest,
+        ctx: RunContext,
+        profile: Profile,
         caps: Capabilities,
+        settings: Any = None,
     ) -> RawResult:
+        _validate_options(req, profile)
         max_out = profile.max_output_bytes
+        if settings is not None:
+            max_out = min(max_out, getattr(settings, "max_output_bytes", max_out))
         # Inner layers WITHOUT status fd: bwrap (§8.3.1 mounts + clearenv)
         # → prlimit. systemd-run inside the distro is not assumed (MVP).
         inner = build_bwrap_command(req, ctx, profile, status_fd=None)
         notes = [
-            "WSL2: sem --json-status-fd através do wsl.exe (fds não "
-            "atravessam a fronteira); falhas de preparação detectadas pelo "
-            "stderr.",
+            (
+                "WSL2: sem --json-status-fd através do wsl.exe (fds não "
+                "atravessam a fronteira); falhas de preparação detectadas pelo "
+                "stderr."
+            ),
             "systemd-run não é usado na distro (MVP): limites por rlimits.",
         ]
 
         network = req.network or profile.network
-        if network == NetworkMode.NONE and not req.light:
+        monitor_syscalls = bool(req.monitor_syscalls or profile.monitor_syscalls)
+        if (network == NetworkMode.NONE or monitor_syscalls) and not req.light:
             if remote_available(caps, "strace"):
                 from ..monitor.network import STRACE_LOG_NAME
                 from ..monitor.syscalls import syscall_trace_set
 
+                trace_set = syscall_trace_set(
+                    monitor_syscalls, bool(req.monitor_syscalls)
+                )
                 inner = [
-                    "strace", "-f", "-qq",
-                    "-e", f"trace={syscall_trace_set(profile.monitor_syscalls)}",
-                    "-o", f"{ctx.workdir}/{STRACE_LOG_NAME}",
+                    "strace",
+                    "-f",
+                    "-qq",
+                    "-e",
+                    f"trace={trace_set}",
+                    "-o",
+                    f"{ctx.workdir}/{STRACE_LOG_NAME}",
                     "--",
                 ] + inner
             else:
@@ -211,7 +268,7 @@ class WslBackend:
                     "strace indisponível na distro: tentativas de rede não "
                     "foram registadas (a rede continuou desligada)."
                 )
-        elif req.light:
+        elif req.light and network == NetworkMode.NONE:
             notes.append(
                 "modo leve: monitorização de rede desativada "
                 "(a rede continuou desligada)."
@@ -220,25 +277,42 @@ class WslBackend:
         argv = build_wsl_command(inner)
         t0 = time.monotonic()
         proc = subprocess.Popen(
-            argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL,
         )
-        timed_out = False
-        try:
-            out, err = proc.communicate(timeout=timeout_of(req, profile))
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            proc.kill()
-            subprocess.run(
-                ["wsl.exe", "--terminate", DISTRO],
-                capture_output=True, timeout=30,
-            )
-            out, err = proc.communicate()
+
+        def stop_execution(_reason: str) -> None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                subprocess.run(
+                    ["wsl.exe", "--terminate", DISTRO],
+                    capture_output=True,
+                    timeout=30,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+        captured = communicate_bounded(
+            proc,
+            timeout_of(req, profile),
+            cancel_event=req.cancel_event,
+            on_stop=stop_execution,
+        )
+        out, err = captured.stdout, captured.stderr
+        timed_out = captured.timed_out
         wall_ms = int((time.monotonic() - t0) * 1000)
 
         text_err = err.decode("utf-8", errors="replace")
-        if not timed_out and proc.returncode not in (0, None) and (
-            "bwrap:" in text_err
+        if (
+            not timed_out
+            and proc.returncode not in (0, None)
+            and ("bwrap:" in text_err)
         ):
             # bwrap died before starting the program (no status fd here).
             raise InternalError(
@@ -257,27 +331,40 @@ class WslBackend:
                 from ..monitor.network import parse_attempts
 
                 attempts = parse_attempts(text)
-                if profile.monitor_syscalls:
+                if monitor_syscalls:
                     from ..monitor.syscalls import parse_failed_syscalls
 
                     syscalls = parse_failed_syscalls(text)
         except (OSError, subprocess.TimeoutExpired):
             pass
 
+        out, stdout_truncated = truncate_output(out, max_out)
+        err, stderr_truncated = truncate_output(err, max_out)
         return RawResult(
-            exit_code=proc.returncode if proc.returncode is not None and proc.returncode >= 0 else None,
+            exit_code=proc.returncode
+            if proc.returncode is not None and proc.returncode >= 0
+            else None,
             signal=None,
             timed_out=timed_out,
-            stdout=out[:max_out],
-            stderr=err[:max_out],
+            cancelled=captured.cancelled,
+            stdout=out,
+            stderr=err,
+            stdout_truncated=stdout_truncated,
+            stderr_truncated=stderr_truncated,
             wall_time_ms=wall_ms,
             killed_by_limit=None,
             network_attempts=attempts,
             syscalls_blocked=syscalls,
             monitors_unavailable=[
                 *notes,
-                "recursos (pico de memória/CPU) não monitorizados através "
-                "do wsl.exe no MVP",
+                (
+                    "recursos (pico de memória/CPU) não monitorizados através "
+                    "do wsl.exe no MVP"
+                ),
+                (
+                    "timeout/cancelamento termina a distro WSL dedicada; "
+                    "execuções WSL concorrentes na mesma distro são interrompidas"
+                ),
             ],
         )
 
@@ -295,7 +382,7 @@ class WslBackend:
         script = (
             f"cd '{ctx.writable_dir}' && find . -type f -print0 | "
             "xargs -0 sha256sum | while IFS= read -r line; do "
-            'h=${line%% *}; p=${line#*  }; '
+            "h=${line%% *}; p=${line#*  }; "
             's=$(stat -c %s "$p"); printf "%s\\t%s\\t%s\\n" "$h" "$s" "${p#./}"; done'
         )
         try:

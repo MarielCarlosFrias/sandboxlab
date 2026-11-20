@@ -52,19 +52,40 @@ def is_bundle(path: Path) -> bool:
 
 def _safe_relative(root: Path, candidate: Path) -> Path:
     """Relative path of `candidate` inside `root` (refuses escapes)."""
-    resolved_root = root.resolve()
-    resolved = candidate.resolve()
+    lexical_root = Path(os.path.abspath(root))
+    lexical_candidate = Path(os.path.abspath(candidate))
     try:
-        rel = resolved.relative_to(resolved_root)
+        rel = lexical_candidate.relative_to(lexical_root)
     except ValueError as exc:
         raise InvalidRequestError(
-            f"O ponto de entrada '{candidate}' está fora da pasta "
-            f"'{root}'."
+            f"O ponto de entrada '{candidate}' está fora da pasta '{root}'."
         ) from exc
     if not rel.parts or ".." in rel.parts:
         raise InvalidRequestError(
             f"O ponto de entrada '{candidate}' não é válido dentro de '{root}'."
         )
+
+    # Resolving first would hide an entrypoint symlink and could make a later
+    # chmod follow the staged absolute symlink back to a host file. Refuse a
+    # symlink in every component, even when its target stays inside root.
+    current = lexical_root
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            raise InvalidRequestError(
+                f"O ponto de entrada '{candidate}' não pode conter ligações simbólicas."
+            )
+
+    # Keep the resolved containment check as defence against a component
+    # changing between the lexical check and the copy.
+    resolved_root = root.resolve()
+    resolved = candidate.resolve()
+    try:
+        resolved.relative_to(resolved_root)
+    except ValueError as exc:
+        raise InvalidRequestError(
+            f"O ponto de entrada '{candidate}' está fora da pasta '{root}'."
+        ) from exc
     return rel
 
 
@@ -75,6 +96,10 @@ def detect_entrypoint(root: Path, explicit: str | None = None) -> Path:
     folder, the well-known launcher names, a single executable file.
     """
     root = Path(root)
+    if root.is_symlink():
+        raise InvalidRequestError(
+            f"A pasta do bundle '{root}' não pode ser uma ligação simbólica."
+        )
     if explicit:
         candidate = Path(explicit)
         if candidate.is_absolute():
@@ -83,22 +108,23 @@ def detect_entrypoint(root: Path, explicit: str | None = None) -> Path:
             rel = _safe_relative(root, root / candidate)
         if not (root / rel).is_file():
             raise InvalidRequestError(
-                f"O ponto de entrada '{explicit}' não existe dentro de "
-                f"'{root}'."
+                f"O ponto de entrada '{explicit}' não existe dentro de '{root}'."
             )
         return rel
 
     same_name = root / root.name
-    if same_name.is_file():
+    if same_name.is_file() and not same_name.is_symlink():
         return Path(root.name)
 
     for name in ENTRY_CANDIDATES:
-        if (root / name).is_file():
+        candidate = root / name
+        if candidate.is_file() and not candidate.is_symlink():
             return Path(name)
 
     executables = [
-        p for p in sorted(root.iterdir())
-        if p.is_file() and os.access(p, os.X_OK)
+        p
+        for p in sorted(root.iterdir())
+        if not p.is_symlink() and p.is_file() and os.access(p, os.X_OK)
     ]
     if len(executables) == 1:
         return Path(executables[0].name)
@@ -162,11 +188,28 @@ def stage_bundle(root: Path, dest: Path, entry: Path) -> Path:
     """
     root = Path(root)
     dest = Path(dest)
+    if root.is_symlink() or dest.is_symlink():
+        raise InvalidRequestError(
+            "A origem e o destino do bundle não podem ser ligações simbólicas."
+        )
+    entry = _safe_relative(root, root / entry)
+    if not (root / entry).is_file():
+        raise InvalidRequestError(
+            f"O ponto de entrada '{entry}' não existe dentro de '{root}'."
+        )
+
     staged_root = dest / root.name
+    if staged_root.is_symlink():
+        raise InvalidRequestError(
+            "O destino do bundle não pode ser uma ligação simbólica."
+        )
     if staged_root.exists():
         shutil.rmtree(staged_root, ignore_errors=True)
     shutil.copytree(root, staged_root, symlinks=True, dirs_exist_ok=False)
     staged_entry = staged_root / entry
+    # Validate again after copying: a source replaced by a symlink during the
+    # copy must never be returned for the backend's subsequent chmod.
+    _safe_relative(staged_root, staged_entry)
     if not staged_entry.is_file():
         raise InvalidRequestError(
             f"O ponto de entrada '{entry}' desapareceu ao copiar a pasta."

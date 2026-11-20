@@ -1,7 +1,5 @@
 """Unit tests for monitors: fs diff, network parsing, sanitization, risk."""
 
-import pytest
-
 from sandboxlab.monitor.fs_diff import diff_snapshots, snapshot_dir
 from sandboxlab.monitor.network import parse_attempts
 from sandboxlab.report.sanitize import sanitize_path, sanitize_text
@@ -74,61 +72,94 @@ def test_sanitize_path():
 
 
 def test_risk_high_on_network_attempt_and_limit(monkeypatch, tmp_path):
-    from sandboxlab.backends.base import RunContext, RawResult
+    from sandboxlab.backends.base import RawResult, RunContext
     from sandboxlab.core.models import (
-        NetworkAttempt, NetworkMode, Profile, Report, ReportIsolation,
-        ReportRequest, RiskLevel, RunRequest,
+        NetworkAttempt,
+        NetworkMode,
+        Profile,
+        Report,
+        ReportIsolation,
+        ReportRequest,
+        RiskLevel,
+        RunRequest,
     )
     from sandboxlab.report import builder
 
     monkeypatch.setattr(builder, "save_report", lambda r: None)
 
     report = Report(
-        run_id="r1", started_at="2026-01-01T00:00:00+00:00",
+        run_id="r1",
+        started_at="2026-01-01T00:00:00+00:00",
         request=ReportRequest(binary="/bin/x", args=[], profile="strict"),
         isolation=ReportIsolation(level=1, backend="bwrap"),
     )
     raw = RawResult(
-        exit_code=None, signal=9, timed_out=False,
-        stdout=b"", stderr=b"", wall_time_ms=100,
+        exit_code=None,
+        signal=9,
+        timed_out=False,
+        stdout=b"",
+        stderr=b"",
+        wall_time_ms=100,
         killed_by_limit="memory_or_cpu",
         network_attempts=[NetworkAttempt(destination="1.2.3.4", port=443)],
     )
     ctx = RunContext(
-        run_id="r1", workdir=tmp_path, sandbox_dir=tmp_path,
+        run_id="r1",
+        workdir=tmp_path,
+        sandbox_dir=tmp_path,
         writable_dir=tmp_path,
     )
     out = builder.finish_report(
-        report, raw, RunRequest(binary="/bin/x"),
-        Profile(name="strict", network=NetworkMode.NONE), ctx,
+        report,
+        raw,
+        RunRequest(binary="/bin/x"),
+        Profile(name="strict", network=NetworkMode.NONE),
+        ctx,
     )
     assert out.risk.level == RiskLevel.HIGH
     assert any("rede" in r for r in out.risk.reasons)
 
 
 def test_risk_low_when_quiet(monkeypatch, tmp_path):
-    from sandboxlab.backends.base import RunContext, RawResult
+    from sandboxlab.backends.base import RawResult, RunContext
     from sandboxlab.core.models import (
-        NetworkMode, Profile, Report, ReportIsolation, ReportRequest,
-        RiskLevel, RunRequest,
+        NetworkMode,
+        Profile,
+        Report,
+        ReportIsolation,
+        ReportRequest,
+        RiskLevel,
+        RunRequest,
     )
     from sandboxlab.report import builder
 
     monkeypatch.setattr(builder, "save_report", lambda r: None)
     report = Report(
-        run_id="r2", started_at="2026-01-01T00:00:00+00:00",
+        run_id="r2",
+        started_at="2026-01-01T00:00:00+00:00",
         request=ReportRequest(binary="/bin/true", args=[], profile="strict"),
         isolation=ReportIsolation(level=1, backend="bwrap"),
     )
-    raw = RawResult(exit_code=0, signal=None, timed_out=False,
-                    stdout=b"ok", stderr=b"", wall_time_ms=10)
+    raw = RawResult(
+        exit_code=0,
+        signal=None,
+        timed_out=False,
+        stdout=b"ok",
+        stderr=b"",
+        wall_time_ms=10,
+    )
     ctx = RunContext(
-        run_id="r2", workdir=tmp_path, sandbox_dir=tmp_path,
+        run_id="r2",
+        workdir=tmp_path,
+        sandbox_dir=tmp_path,
         writable_dir=tmp_path,
     )
     out = builder.finish_report(
-        report, raw, RunRequest(binary="/bin/true"),
-        Profile(name="strict", network=NetworkMode.NONE), ctx,
+        report,
+        raw,
+        RunRequest(binary="/bin/true"),
+        Profile(name="strict", network=NetworkMode.NONE),
+        ctx,
     )
     assert out.risk.level == RiskLevel.LOW
     assert out.output.stdout == "ok"

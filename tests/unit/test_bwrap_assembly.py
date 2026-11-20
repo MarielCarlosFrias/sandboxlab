@@ -4,12 +4,13 @@ Regression tests for the real bug found on Linux: --json-status-fd applied
 AFTER the systemd-run wrapper leaked --user/--scope into bwrap's options.
 """
 
+from pathlib import Path
+
 import pytest
 
 from sandboxlab.backends.base import RunContext
 from sandboxlab.backends.bwrap import build_argv
 from sandboxlab.core.models import Capabilities, Profile, RunRequest
-from pathlib import Path
 
 
 def _ctx(tmp_path) -> RunContext:
@@ -28,8 +29,13 @@ def _req(tmp_path) -> RunRequest:
     binary = tmp_path / "prog"
     binary.write_bytes(b"\x7fELF-fake")
     return RunRequest(
-        binary=binary, args=["arg1"], network=None,
-        memory_mb=256, cpu_percent=50, max_processes=32, timeout_s=30,
+        binary=binary,
+        args=["arg1"],
+        network=None,
+        memory_mb=256,
+        cpu_percent=50,
+        max_processes=32,
+        timeout_s=30,
     )
 
 
@@ -48,24 +54,28 @@ def test_all_layers_with_wrapper(tmp_path, monkeypatch):
 
     monkeypatch.setattr(bw, "strace_available", lambda: True)
     caps = Capabilities(platform="linux", systemd_run_user=True)
-    argv, notes = build_argv(_req(tmp_path), _ctx(tmp_path), Profile(name="strict"), caps, 99)
+    argv, notes = build_argv(
+        _req(tmp_path), _ctx(tmp_path), Profile(name="strict"), caps, 99
+    )
 
     # Layer 1: systemd-run outermost, ending with '--' before strace.
     assert argv[0] == "systemd-run"
-    assert set(CGROUP_FLAGS) <= set(argv)          # flags existem, mas...
-    _assert_no_cgroup_flags_after_bwrap(argv)      # ...só ANTES do bwrap
+    assert set(CGROUP_FLAGS) <= set(argv)  # flags existem, mas...
+    _assert_no_cgroup_flags_after_bwrap(argv)  # ...só ANTES do bwrap
     sep = argv.index("--")
-    assert argv[sep + 1] == "strace"               # Layer 2: strace fora do sandbox
+    assert argv[sep + 1] == "strace"  # Layer 2: strace fora do sandbox
     strace_sep = argv.index("--", sep + 1)
-    assert argv[strace_sep + 1] == "bwrap"         # Layer 3: bwrap
+    assert argv[strace_sep + 1] == "bwrap"  # Layer 3: bwrap
     assert notes == []
 
 
 def test_json_status_fd_is_bwrap_option_not_wrappers(tmp_path):
     caps = Capabilities(platform="linux", systemd_run_user=True)
-    argv, _ = build_argv(_req(tmp_path), _ctx(tmp_path), Profile(name="strict"), caps, 42)
+    argv, _ = build_argv(
+        _req(tmp_path), _ctx(tmp_path), Profile(name="strict"), caps, 42
+    )
     b = argv.index("bwrap")
-    assert argv[b + 1: b + 3] == ["--json-status-fd", "42"]
+    assert argv[b + 1 : b + 3] == ["--json-status-fd", "42"]
     _assert_no_cgroup_flags_after_bwrap(argv)
 
 
@@ -74,11 +84,13 @@ def test_strace_log_lives_on_host_not_in_work(tmp_path, monkeypatch):
 
     monkeypatch.setattr(bw, "strace_available", lambda: True)
     caps = Capabilities(platform="linux", systemd_run_user=True)
-    argv, _ = build_argv(_req(tmp_path), _ctx(tmp_path), Profile(name="strict"), caps, 1)
+    argv, _ = build_argv(
+        _req(tmp_path), _ctx(tmp_path), Profile(name="strict"), caps, 1
+    )
     o = argv.index("-o")
     log = Path(argv[o + 1])
-    assert log.parent == tmp_path                 # host workdir (§8.3.6)
-    assert "/work" not in str(log)                # nunca dentro do sandbox
+    assert log.parent == tmp_path  # host workdir (§8.3.6)
+    assert "/work" not in str(log)  # nunca dentro do sandbox
 
 
 def test_no_wrapper_layers(tmp_path, monkeypatch):
@@ -86,9 +98,11 @@ def test_no_wrapper_layers(tmp_path, monkeypatch):
 
     monkeypatch.setattr(bw, "strace_available", lambda: False)
     caps = Capabilities(platform="linux", systemd_run_user=False)
-    argv, notes = build_argv(_req(tmp_path), _ctx(tmp_path), Profile(name="strict"), caps, 7)
+    argv, notes = build_argv(
+        _req(tmp_path), _ctx(tmp_path), Profile(name="strict"), caps, 7
+    )
 
-    assert argv[0] == "bwrap"                     # sem systemd-run, sem strace
+    assert argv[0] == "bwrap"  # sem systemd-run, sem strace
     assert argv[1:3] == ["--json-status-fd", "7"]
     assert "strace" not in argv
     assert any("strace" in n for n in notes)
@@ -101,8 +115,11 @@ def test_strace_only_when_network_disabled(tmp_path):
     caps = Capabilities(platform="linux", systemd_run_user=False)
     req = _req(tmp_path).model_copy(update={"network": NetworkMode.ALLOW})
     argv, _ = build_argv(
-        req, _ctx(tmp_path),
-        Profile(name="lenient", network=NetworkMode.ALLOW), caps, 3,
+        req,
+        _ctx(tmp_path),
+        Profile(name="lenient", network=NetworkMode.ALLOW),
+        caps,
+        3,
     )
     assert "strace" not in argv
     assert "--unshare-net" not in argv
@@ -141,7 +158,6 @@ class _FakeProc:
 def test_setup_failure_exit4_with_argv(tmp_path, monkeypatch):
     """No child-pid in status fd → InternalError (exit 4) with argv, never a
     normal report (spec §8.3.4, §8.4.6)."""
-    import subprocess
 
     import sandboxlab.backends.bwrap as bw
 
@@ -157,7 +173,7 @@ def test_setup_failure_exit4_with_argv(tmp_path, monkeypatch):
         backend._run_isolated(req, _ctx(tmp_path), Profile(name="strict"), caps)
     assert excinfo.value.exit_code == 4
     assert "argv" in excinfo.value.message
-    assert "systemd-run" in excinfo.value.message     # argv completo
+    assert "systemd-run" in excinfo.value.message  # argv completo
     assert "bwrap" in excinfo.value.message
 
 
@@ -165,7 +181,6 @@ def test_normal_path_reports_child_exit(tmp_path, monkeypatch):
     """Happy path with simulated Popen: status {'child-pid':1, 'exit-code':0}."""
     import json
     import os
-    import subprocess
 
     import sandboxlab.backends.bwrap as bw
 
@@ -174,8 +189,15 @@ def test_normal_path_reports_child_exit(tmp_path, monkeypatch):
     def fake_pipe():
         # keep a copy of the payload in the read end before EOF
         r, w = real_pipe()
-        os.write(w, (json.dumps({"child-pid": 1}) + "\n"
-                     + json.dumps({"exit-code": 0}) + "\n").encode())
+        os.write(
+            w,
+            (
+                json.dumps({"child-pid": 1})
+                + "\n"
+                + json.dumps({"exit-code": 0})
+                + "\n"
+            ).encode(),
+        )
         os.close(w)
         return r, w
 
@@ -208,7 +230,9 @@ def test_normal_path_reports_child_exit(tmp_path, monkeypatch):
 
     backend = bw.BwrapBackend()
     raw = backend._run_isolated(
-        _req(tmp_path), _ctx(tmp_path), Profile(name="strict"),
+        _req(tmp_path),
+        _ctx(tmp_path),
+        Profile(name="strict"),
         Capabilities(platform="linux", systemd_run_user=False),
     )
     assert isinstance(raw, RawResult)

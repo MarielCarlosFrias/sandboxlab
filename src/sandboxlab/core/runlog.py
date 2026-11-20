@@ -15,13 +15,28 @@ The files live next to the report, so a run is a self-contained folder.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from .config import runs_dir
+from .errors import InvalidRequestError
 
 STDOUT_NAME = "stdout.log"
 STDERR_NAME = "stderr.log"
 REPORT_NAME = "report.json"
+
+_RUN_ID_RE = re.compile(r"[A-Za-z0-9]{1,64}\Z")
+
+
+def validate_run_id(run_id: str) -> str:
+    """Return a safe run id or reject it before composing any path.
+
+    This is the single validation rule shared by live logs and the report
+    store. It intentionally matches the API's alphanumeric id contract.
+    """
+    if not isinstance(run_id, str) or _RUN_ID_RE.fullmatch(run_id) is None:
+        raise InvalidRequestError(f"run_id inválido: '{run_id}'")
+    return run_id
 
 
 def run_dir(run_id: str) -> Path:
@@ -31,7 +46,7 @@ def run_dir(run_id: str) -> Path:
     environments crash on mere reads (e.g. the GUI following a log while
     the data dir is not writable). Writers create the folder themselves.
     """
-    return runs_dir() / run_id
+    return runs_dir() / validate_run_id(run_id)
 
 
 def ensure_run_dir(run_id: str) -> Path:
@@ -50,7 +65,7 @@ def stderr_path(run_id: str) -> Path:
 
 
 def report_path(run_id: str) -> Path:
-    return runs_dir() / run_id / REPORT_NAME
+    return run_dir(run_id) / REPORT_NAME
 
 
 def tail(path: Path, offset: int = 0, limit: int = 200_000) -> tuple[str, int]:

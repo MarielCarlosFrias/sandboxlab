@@ -7,12 +7,12 @@ import json
 from ..core.config import runs_dir
 from ..core.errors import InvalidRequestError
 from ..core.models import Report
+from ..core.runlog import validate_run_id
 
 
 def save_report(report: Report) -> None:
-    if not report.run_id or "/" in report.run_id or ".." in report.run_id:
-        raise InvalidRequestError(f"run_id inválido: '{report.run_id}'")
-    run_dir = runs_dir() / report.run_id
+    run_id = validate_run_id(report.run_id)
+    run_dir = runs_dir() / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "report.json").write_text(
         report.model_dump_json(indent=2), encoding="utf-8"
@@ -24,12 +24,14 @@ def _prune_runs() -> None:
     """Keep only the N most recent runs (the 'keep_runs' setting)."""
     import shutil
 
-    from ..core.settings import Settings
+    from ..core.settings import Settings, SettingsError
 
     try:
-        keep = max(1, int(Settings.load().keep_runs))
-    except Exception:
-        keep = 200
+        keep = Settings.load().keep_runs
+    except SettingsError:
+        # A broken configuration must not silently widen retention to the
+        # defaults. Keep this report and leave pruning for a valid config.
+        return
     base = runs_dir()
     try:
         entries = sorted(
@@ -44,8 +46,7 @@ def _prune_runs() -> None:
 
 
 def load_report(run_id: str) -> Report:
-    if "/" in run_id or ".." in run_id or "\\" in run_id:
-        raise InvalidRequestError(f"run_id inválido: '{run_id}'")
+    run_id = validate_run_id(run_id)
     path = runs_dir() / run_id / "report.json"
     if not path.is_file():
         raise InvalidRequestError(f"Não existe relatório para a execução '{run_id}'.")
@@ -71,12 +72,14 @@ def list_runs(limit: int = 20) -> list[dict]:
             data = json.loads(report_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        out.append({
-            "run_id": data.get("run_id", run_dir.name),
-            "started_at": data.get("started_at", ""),
-            "binary": data.get("request", {}).get("binary", ""),
-            "profile": data.get("request", {}).get("profile", ""),
-            "exit_code": data.get("result", {}).get("exit_code"),
-            "risk": data.get("risk", {}).get("level", "?"),
-        })
+        out.append(
+            {
+                "run_id": data.get("run_id", run_dir.name),
+                "started_at": data.get("started_at", ""),
+                "binary": data.get("request", {}).get("binary", ""),
+                "profile": data.get("request", {}).get("profile", ""),
+                "exit_code": data.get("result", {}).get("exit_code"),
+                "risk": data.get("risk", {}).get("level", "?"),
+            }
+        )
     return out

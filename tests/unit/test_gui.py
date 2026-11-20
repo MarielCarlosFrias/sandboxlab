@@ -8,13 +8,15 @@ import pytest
 
 pytest.importorskip("PySide6", reason="PySide6 não instalado (extra [gui])")
 
-import os  # noqa: E402
+import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from datetime import UTC
 
-from sandboxlab.core.models import (  # noqa: E402
+from PySide6.QtWidgets import QApplication
+
+from sandboxlab.core.models import (
     Capabilities,
     FileEntry,
     Report,
@@ -78,20 +80,54 @@ def test_window_has_four_tabs(window):
 
 def test_profiles_loaded_into_combo(window):
     items = [
-        window.profile_combo.itemText(i)
-        for i in range(window.profile_combo.count())
+        window.profile_combo.itemText(i) for i in range(window.profile_combo.count())
     ]
     assert "strict" in items and "vm-paranoico" in items
 
 
+def test_default_profile_is_selected(window, monkeypatch):
+    from sandboxlab.core.settings import Settings
+
+    monkeypatch.setattr(
+        Settings,
+        "load",
+        classmethod(lambda cls: Settings(default_profile="vm-paranoico")),
+    )
+
+    window._load_profiles()
+
+    assert window.profile_combo.currentText() == "vm-paranoico"
+    assert window.run_button.isEnabled()
+
+
+def test_invalid_settings_disable_run(window, monkeypatch):
+    from sandboxlab.core.settings import Settings, SettingsError
+
+    def broken(cls):
+        raise SettingsError("JSON inválido")
+
+    monkeypatch.setattr(Settings, "load", classmethod(broken))
+
+    window._load_profiles()
+
+    assert not window.run_button.isEnabled()
+    assert "JSON inválido" in window.statusBar().currentMessage()
+
+
 def test_probe_updates_adaptive_limits(window):
     caps = Capabilities(
-        platform="linux", bwrap=True, bwrap_works=True, cgroups_v2=True,
-        seccomp=True, ram_total_mb=8000, ram_available_mb=4000, cpu_count=4,
+        platform="linux",
+        bwrap=True,
+        bwrap_works=True,
+        cgroups_v2=True,
+        seccomp=True,
+        ram_total_mb=8000,
+        ram_available_mb=4000,
+        cpu_count=4,
     )
     window._on_probe(caps)
-    assert window.memory_slider.maximum() == 6000        # 75% da RAM
-    assert window.memory_slider.value() == 1000          # 25% do disponível
+    assert window.memory_slider.maximum() == 6000  # 75% da RAM
+    assert window.memory_slider.value() == 1000  # 25% do disponível
     assert "nível de isolamento" in window.level_label.text().lower()
 
 
@@ -99,7 +135,7 @@ def test_worker_emits_report(qapp, monkeypatch):
     from sandboxlab.gui.worker import RunWorker
 
     rep = _report()
-    import sandboxlab.core.engine as engine
+    from sandboxlab.core import engine
 
     monkeypatch.setattr(engine, "run", lambda req, **kw: rep)
     worker = RunWorker(RunRequest(binary="/x/prog.py"))
@@ -110,10 +146,9 @@ def test_worker_emits_report(qapp, monkeypatch):
 
 
 def test_worker_emits_failure_with_exit_code(qapp, monkeypatch):
+    from sandboxlab.core import engine
     from sandboxlab.core.errors import IsolationUnavailableError
     from sandboxlab.gui.worker import RunWorker
-
-    import sandboxlab.core.engine as engine
 
     def boom(req, **kw):
         raise IsolationUnavailableError("sem isolamento")
@@ -146,7 +181,7 @@ def test_run_tab_has_the_fields_a_developer_needs(window):
 
 def _capture_requests(monkeypatch) -> list:
     """Capture the kwargs the GUI puts into the RunRequest."""
-    import sandboxlab.core.models as models
+    from sandboxlab.core import models
 
     captured: list = []
     real = models.RunRequest
@@ -169,8 +204,7 @@ def stop_run_thread(window) -> None:
     thread = getattr(window, "_run_thread", None)
     if thread is None:
         return
-    for timer in (getattr(window, "_timer", None),
-                  getattr(window, "_log_timer", None)):
+    for timer in (getattr(window, "_timer", None), getattr(window, "_log_timer", None)):
         if timer is not None:
             timer.stop()
     if thread.isRunning():
@@ -184,7 +218,6 @@ def test_gui_builds_a_valid_request_from_the_form(window, monkeypatch):
     The timeout spinbox uses 0 = "the profile decides" → the request
     must carry None, not 0 (the model refuses 0).
     """
-    import sandboxlab.core.models as models
 
     captured = _capture_requests(monkeypatch)
 
@@ -207,14 +240,14 @@ def test_gui_builds_a_valid_request_from_the_form(window, monkeypatch):
     window.binary_edit.setText("/x/prog.py")
     window.timeout_spin.setValue(0)
     window._start_run()
-    assert captured[0]["timeout_s"] is None   # 0 = the profile decides
+    assert captured[0]["timeout_s"] is None  # 0 = the profile decides
     assert captured[0]["monitor_syscalls"] is False
     assert captured[0]["share_display"] is False
     # NOTE: the spy builds a REAL RunRequest, so an invalid value (0)
     # would already have raised here.
 
     # An explicit value is always honoured.
-    window.run_button.setEnabled(True)   # a run is "in flight"
+    window.run_button.setEnabled(True)  # a run is "in flight"
     window.timeout_spin.setValue(42)
     # A second run must never orphan the previous worker thread (in a real
     # window _start_run is only reachable after the first run finished).
@@ -262,12 +295,13 @@ def test_history_tab_lists_saved_runs(window, tmp_path, monkeypatch):
     from sandboxlab.report import store
 
     monkeypatch.setattr(store, "runs_dir", lambda: tmp_path / "runs")
+    from datetime import datetime
+
     from sandboxlab.core.models import Report as R
-    from datetime import datetime, timezone
 
     rep = R(
         run_id="hist1",
-        started_at=datetime.now(timezone.utc).isoformat(),
+        started_at=datetime.now(UTC).isoformat(),
         request=ReportRequest(binary="/x/p", args=[], profile="strict"),
         isolation=ReportIsolation(level=1, backend="bwrap"),
     )

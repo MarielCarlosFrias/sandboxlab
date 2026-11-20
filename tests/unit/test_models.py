@@ -14,7 +14,8 @@ from sandboxlab.core.models import (
 
 def test_run_request_defaults():
     req = RunRequest(binary="/bin/true")
-    assert req.profile == "strict"
+    assert req.profile is None
+    assert RunRequest(binary="/bin/true", profile="strict").profile == "strict"
     assert req.args == []
     assert req.detail == "normal"
     assert req.allow_weak_isolation is False
@@ -54,8 +55,11 @@ def test_report_has_no_safe_field():
 
 def test_isolation_level_linux(tmp_path):
     caps = Capabilities(
-        platform="linux", bwrap=True, bwrap_works=True,
-        cgroups_v2=True, seccomp=True,
+        platform="linux",
+        bwrap=True,
+        bwrap_works=True,
+        cgroups_v2=True,
+        seccomp=True,
     )
     assert caps.isolation_level() == 1
     caps.cgroups_v2 = False
@@ -81,6 +85,4 @@ def test_isolation_level_vm_and_windows():
 
 
 def test_network_mode_values():
-    assert {m.value for m in NetworkMode} == {
-        "none", "loopback", "proxy-log", "allow"
-    }
+    assert {m.value for m in NetworkMode} == {"none", "loopback", "proxy-log", "allow"}

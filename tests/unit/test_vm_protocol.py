@@ -99,7 +99,9 @@ def test_agent_c_parses_the_same_blob(tmp_path):
     agent = tmp_path / "agent"
     proc = subprocess.run(
         ["gcc", "-static", "-O2", "-o", str(agent), str(src)],
-        capture_output=True, timeout=180,
+        capture_output=True,
+        timeout=180,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr.decode()[:300]
 
@@ -110,7 +112,9 @@ def test_agent_c_parses_the_same_blob(tmp_path):
 
     run = subprocess.run(
         [str(agent), "--decode", str(blob_file)],
-        capture_output=True, timeout=30,
+        capture_output=True,
+        timeout=30,
+        check=False,
     )
     assert run.returncode == 0, run.stderr.decode()[:300]
     lines = run.stdout.decode().splitlines()
@@ -127,7 +131,9 @@ def test_agent_rejects_a_corrupt_blob(tmp_path):
     agent = tmp_path / "agent"
     proc = subprocess.run(
         ["gcc", "-static", "-O2", "-o", str(agent), str(src)],
-        capture_output=True, timeout=180,
+        capture_output=True,
+        timeout=180,
+        check=False,
     )
     assert proc.returncode == 0, proc.stderr.decode()[:300]
 
@@ -135,6 +141,8 @@ def test_agent_rejects_a_corrupt_blob(tmp_path):
     blob_file.write_bytes(b"XXXX" + b"\x01" + b"\x00" * 8)
     run = subprocess.run(
         [str(agent), "--decode", str(blob_file)],
-        capture_output=True, timeout=30,
+        capture_output=True,
+        timeout=30,
+        check=False,
     )
     assert run.returncode != 0

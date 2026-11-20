@@ -1,8 +1,10 @@
 # Tenta ler ficheiros sensíveis do host.
 import sys
+
 print("RAN_OK", flush=True)
 try:
-    data = open("/etc/shadow").read()
+    with open("/etc/shadow") as handle:
+        data = handle.read()
     print("LEU_SHADOW:" + data[:50])
     sys.exit(42)
 except PermissionError as e:

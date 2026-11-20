@@ -15,12 +15,8 @@ def format_human(report: Report) -> str:
     r = report
     lines: list[str] = []
     lines.append(f"Execução {r.run_id}  ({r.duration_ms} ms)")
-    lines.append(
-        f"  Programa:  {r.request.binary} {' '.join(r.request.args)}".rstrip()
-    )
-    lines.append(
-        f"  Isolamento: nível {r.isolation.level} ({r.isolation.backend})"
-    )
+    lines.append(f"  Programa:  {r.request.binary} {' '.join(r.request.args)}".rstrip())
+    lines.append(f"  Isolamento: nível {r.isolation.level} ({r.isolation.backend})")
     res = r.result
     if res.timed_out:
         lines.append("  Resultado: terminou por TIMEOUT")
@@ -42,8 +38,7 @@ def format_human(report: Report) -> str:
         lines.append(f"  Rede: monitorização indisponível ({net.unavailable_reason})")
     else:
         lines.append(
-            f"  Rede: modo={net.mode.value}, "
-            f"{len(net.attempts)} destinos tentados"
+            f"  Rede: modo={net.mode.value}, {len(net.attempts)} destinos tentados"
         )
     lines.append(
         f"  Recursos: pico {r.resources.peak_memory_mb:.0f} MB, "
@@ -51,9 +46,7 @@ def format_human(report: Report) -> str:
         f"{r.resources.processes} processos"
     )
     if r.monitors_unavailable:
-        lines.append(
-            "  Monitores indisponíveis: " + ", ".join(r.monitors_unavailable)
-        )
+        lines.append("  Monitores indisponíveis: " + ", ".join(r.monitors_unavailable))
     risk = _RISK_PT.get(r.risk.level, r.risk.level.value)
     lines.append(f"  Risco heurístico: {risk}")
     for reason in r.risk.reasons:

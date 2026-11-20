@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for the SandboxLab GUI (spec fase 8/§15).
+r"""PyInstaller spec for the SandboxLab GUI (spec fase 8/§15).
 
 Build (Linux):
     .venv/bin/pip install pyinstaller
@@ -17,7 +17,11 @@ a = Analysis(
     ["src/sandboxlab/gui/__main__.py"],
     pathex=["src"],
     binaries=[],
-    datas=[("src/sandboxlab/profiles/builtin", "sandboxlab/profiles/builtin")],
+    datas=[
+        ("src/sandboxlab/profiles/builtin", "sandboxlab/profiles/builtin"),
+        ("src/sandboxlab/vm/agent.c", "sandboxlab/vm"),
+        ("src/sandboxlab/vm/init.c", "sandboxlab/vm"),
+    ],
     hiddenimports=[
         "uvicorn.logging",
         "uvicorn.loops.auto",

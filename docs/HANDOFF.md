@@ -19,9 +19,11 @@ Nota para agentes: dentro de sandboxes de agente o bwrap pode estar bloqueado
 (nesta sessão esteve) — os testes `needs_bwrap` saltam-se sozinhos; a suite
 completa é corrida pelo utilizador no terminal dele.
 
-Data: 2026-10-21 · Especificação: «SandboxLab — Especificação técnica para
-implementação por IA» v1.0 (com §§8.3–8.4). Este documento é o ponto de
-partida: lê-o ANTES de escrever código.
+Data original: 2026-10-21 · última atualização factual: 2026-11-19.
+Especificação: «SandboxLab — Especificação técnica para implementação por IA»
+v1.0 (com §§8.3–8.4). Este documento é o ponto de partida: lê-o ANTES de
+escrever código. Contagens antigas são historial; a atualização final regista
+o estado validado nesta revisão.
 
 ## 1. Regras de trabalho (obrigatórias — aprendidas à custa de erros)
 
@@ -60,8 +62,8 @@ máquina do utilizador, correu **202 passed, 1 skipped, 0 failed** (aí os
 | 1–5 MVP | core, probe+cache, backend bwrap (§8.3.1 raiz mínima, §8.3.2 camadas, §8.3.3 tipos, §8.3.4 json-status-fd, §8.3.5 killed_by_limit), monitores, relatório, suite de fuga | **159/159 nesta máquina** (inclui 15 de integração/fuga) |
 | 6 MCP | 5 ferramentas + regras §13 (allowed_dirs, rede só autorizada, caps, untrusted_note); SDK 1.x e 2.x; handshake e2e testado | e2e stdio OK |
 | 7 GUI | 4 ecrãs §15, QThreads (nunca bloqueia), modo leve visual + `light=True`, **bundle/pasta + ponto de entrada + argumentos + ficheiros de entrada**, **botão Cancelar + cronómetro**, stdout/stderr separadas em monoespaçado, copiar JSON | 11 testes offscreen |
-| 8 | REST API (token 0600, 127.0.0.1, WS replay), `--light` no core, staging cache (hardlink+atomic rename+LRU), `--writable`/fs_writable_paths, **PyInstaller Linux construído** (`dist/sandboxlab` CLI e `dist/sandboxlab-gui` GUI), syscall observation via strace exterior, CI ubuntu+windows (+ jobs de build) | 30+ testes unitários |
-| 9 microVM | `QemuVmBackend` (microvm/kvm, vsock **MMIO**), agente C (`vm/agent.c`, auto-testes ALL OK, estático ~890 KB), `vm/init.c`, **construção local da imagem** (kernel + busybox + initramfs cpio), protocolo v1 base64, **inputs_b64** (ficheiros de entrada por vsock), **execução REAL validada**, `vm selftest` (8 verificações), endurecimento do guest (D24–D29) | **execução real 6/6 vezes OK** (ver §3.1) |
+| 8 | REST API (token 0600, 127.0.0.1, WS live + replay), `--light` no core, staging cache (hardlink+atomic rename+LRU), `--writable`/fs_writable_paths, **PyInstaller Linux construído** (`dist/sandboxlab` CLI e `dist/sandboxlab-gui` GUI), syscall observation via strace exterior, CI ubuntu+windows (+ jobs de build) | 30+ testes unitários |
+| 9 microVM | `QemuVmBackend` (microvm/kvm, vsock **MMIO**), agente C (`vm/agent.c`, auto-testes ALL OK, estático ~890 KB), `vm/init.c`, **construção local da imagem** (kernel + busybox + initramfs cpio), protocolo v1 base64, **inputs_b64** (ficheiros de entrada por vsock), **execução REAL validada**, `vm selftest` (11 verificações), endurecimento do guest (D24–D29) | **execução real 6/6 vezes OK** (ver §3.1) |
 | 10 Windows | WSL2+bwrap (distro dedicada, interop OFF), Windows Sandbox (.wsb rede/vGPU off, lock 1 instância), Job Objects (fraco, marcado), `wsl setup`, probe Windows, registria fail-closed | testes puros das partes puras; **nunca correu em Windows real** |
 
 Decisões registadas: `docs/DECISIONS.md` (D1–D39). Contrato do relatório:
@@ -224,17 +226,19 @@ virtio-mmio) arranca em ~0,3–0,5 s. Até lá, o relatório diz o valor real
 - O `inputs_b64` entrega ficheiros até 8 MB no total; acima disso, erro
   claro (exit 4).
 - A suite de fuga do bwrap (scripts Python) **não** corre na VM (não há
-  Python no guest): no seu lugar há um probe C com tentativas de fuga
-  dentro do guest (`/dev/mem`, `/dev/kvm`, escrita em `/sandbox`, `mknod`,
-  vsock para o host) — todas contidas.
+  Python no guest). O selftest usa um probe C com tentativas de fuga dentro
+  do guest (`/dev/mem`, `/dev/kvm`, escrita em `/sandbox`, `mknod`, vsock
+  para o host) — validação histórica: todas contidas. A integração
+  `test_escape_vm.py` usa `/bin/sh` e probes C estáticos próprios; a sua
+  execução real fica explícita na atualização final deste documento.
 - `vhost_vsock` tem de estar carregado no host; se não estiver, o QEMU
   arranca mas o device vsock não funciona → o agente nunca responde
   (erro com a consola do guest).
 
 ### C. Linux/bwrap — validado, mas atenção a
-- `engine.run()` usa o sentinel `if req.timeout_s == 30` para decidir se o
-  perfil sobrepõe — um utilizador que peça EXPLICITAMENTE 30 s perde o
-  override do perfil. Wart conhecido; corrigir com campo `timeout_s_set`.
+- **Resolvido** (ver §3.7): o antigo sentinel `timeout_s == 30` já não existe.
+  `timeout_s=None` significa «o perfil decide» e um valor explícito, incluindo
+  30 s, é respeitado (limitado apenas pelo teto das definições).
 - Probe cache pode ficar obsoleta se o utilizador mudar sysctl/bwrap
   (`probe --refresh` resolve; considerar TTL?). **Depois de instalar a
   imagem da VM é preciso `sandboxlab probe --refresh`** para o
@@ -245,16 +249,19 @@ virtio-mmio) arranca em ~0,3–0,5 s. Até lá, o relatório diz o valor real
   (yama.ptrace_scope=1 ok — é o caso).
 
 ### D. Infra
-- `api` WS: **replay** pós-execução (core síncrono); streaming live exige
-  core assíncrono (não planeado no MVP).
+- `api` WS: o core continua síncrono, mas `/runs/{id}/logs` acompanha os
+  ficheiros de log durante a execução e envia eventos `done`; para execuções
+  já terminadas mantém o **replay** pós-execução.
 - PyInstaller: **resolvido nesta sessão** — há dois specs: `sandboxlab.spec`
   (CLI, sem PySide6, ~26 MB) e `sandboxlab-gui.spec` (GUI, ~80 MB). Ambos
   constroem no Windows (`dist\sandboxlab.exe`, `dist\sandboxlab-gui.exe`);
-  o CI agora tem os jobs `build-linux` e `build-windows` que publicam os
-  binários como artefactos. **Requer um repositório Git** — o projeto
-  ainda não é um repo git, por isso o CI não corre sozinho.
-- `dist/` e `build/` do PyInstaller não estão em .gitignore (não há repo
-  git inicializado no projeto).
+  o CI tem os jobs `build-linux` e `build-windows` que publicam os binários
+  como artefactos. Wheel, sdist e ambos os specs incluem agora explicitamente
+  `vm/agent.c` e `vm/init.c`.
+- O projeto **já é um repositório Git** (ramo local `master` nesta máquina).
+  O CI escuta push em `main` e `master`; isto descreve configuração, não uma
+  execução CI verde. `.venv`, `build/`, `dist/`, caches e `*.egg-info` já
+  estão em `.gitignore`.
 
 ## 5. O que FALTA implementar (por prioridade)
 
@@ -279,27 +286,26 @@ virtio-mmio) arranca em ~0,3–0,5 s. Até lá, o relatório diz o valor real
 5. **Syscalls de verdade (seccomp user-notify)** — hoje é observação via
    strace (D17); bloquear de fato com supervisor SECCOMP_USER_NOTIF e
    preencher `syscalls_blocked` com bloqueios reais.
-6. **Streaming live de logs** (WS `/runs/{id}/logs`) — exige core assíncrono
-   (Popen + threads/fila) — D13 documenta o replay atual.
-7. **`--detail full`** — hoje `full` não acrescenta nada ao `normal` (§2.1.5:
+6. **`--detail full`** — hoje `full` não acrescenta nada ao `normal` (§2.1.5:
    full inclui syscalls completas).
-8. **Backend podman** — existe mas com testes mínimos; validar rootless
+7. **Backend podman** — existe mas com testes mínimos; validar rootless
    real e imagem alpine (pull com consentimento?).
-9. **Warts menores**: sentinel do timeout (C.1); TTL ou invalidação do probe
-   por mudança de kernel; .gitignore (dist/, build/, .venv, __pycache__);
-   `vm status` devia mostrar o `vsock` do manifest; **inicializar um repo
-   git** (hoje `git status` falha → o CI e os artefactos não correm).
-10. **Fase 8/9 opcionais**: cache de snapshots com overlayfs para
-    inicialização <1 s (hoje só staging cache); modo «leve» adicional.
+8. **Warts menores**: TTL ou invalidação do probe por mudança de kernel e
+   `vm status` devia mostrar o `vsock` do manifest.
+9. **Fase 8/9 opcionais**: cache de snapshots com overlayfs para
+   inicialização <1 s (hoje só staging cache); modo «leve» adicional.
+
+O streaming live de logs, o sentinel do timeout e a inicialização do repo Git
+foram retirados desta lista porque já estão implementados.
 
 ## 6. Como retomar (checklist do primeiro dia)
 
 1. Lê a especificação (secções 0, 2, 8.1, 8.3, 8.4, 18) e este ficheiro.
-2. `cd "/home/theking1x/Harnerss Deepseek/sandboxlab" && .venv/bin/python -m pytest -m "not needs_bwrap" -q`
-   → expectativa: **186 passed, 1 skipped, 16 deselected** (os 16
-   `needs_bwrap` são os de integração/fuga; a suite completa dá
-   **202 passed, 1 skipped**).
-3. Se mexeres na fase 9: `sandboxlab vm selftest` tem de dar 8/8 OK
+2. `cd "/home/theking1x/Harnerss Deepseek/sandboxlab" && .venv/bin/python -m pytest -m "not needs_bwrap and not needs_vm" -q --tb=short -rA`
+   → regista os números obtidos em vez de reutilizar as contagens históricas
+   acima. `needs_bwrap`/`needs_vm` têm skips explícitos quando faltam
+   capacidades; skips não contam como validação de integração.
+3. Se mexeres na fase 9: `sandboxlab vm selftest` tem de dar 11/11 OK
    (reconstruir a imagem depois de mexer no agente C:
    `SANDBOXLAB_VM_KERNEL=~/.local/share/sandboxlab/kernels/6.12.114/vmlinuz
    SANDBOXLAB_VM_KERNEL_CONFIG=~/.local/share/sandboxlab/kernels/6.12.114/config
@@ -378,3 +384,28 @@ o kernel do anfitrião (~13 MB) + initramfs busybox (~1,5 MB) dominam o
 arranque. `-cpu host` já está aplicado. A imagem oficial mínima (kernel
 ~5 MB, rootfs Alpine) é o caminho previsto para a meta; fica registado
 como limitação conhecida do layout initramfs-only (D23).
+
+---
+
+## Atualização (2026-11-19) — testes VM e empacotamento
+
+- A fixture autouse mantém relatórios, logs, definições e staging temporários.
+  Apenas em testes `needs_vm` deixa de esconder `data_dir`, a imagem instalada,
+  a cache/probe real e os locks de CID; a disponibilidade é verificada sem
+  arrancar QEMU e o skip identifica KVM, QEMU ou imagem em falta.
+- `test_escape_vm.py` já não envia Python ao guest. Usa `/bin/sh`, valida o
+  CWD `/work`, e compila probes C estáticos para rede não bloqueante, timeout
+  de wall-clock (`pause()`, sem confundir com `RLIMIT_CPU`) e contenção de
+  memória com um resultado explícito. A toolchain estática em falta produz um
+  skip próprio; erros de compilação dos probes reais continuam a falhar.
+- `pyproject.toml` inclui `agent.c`/`init.c` como package data e `pywin32` só
+  em Windows para Job Objects. Os dois specs PyInstaller incluem ambos os C.
+  Há testes que constroem e abrem wheel/sdist e verificam os specs.
+- O CI está configurado para testar Python 3.11/3.12, validar a distribuição,
+  instalar a wheel num venv limpo, executar `probe --json` e fazer smoke da GUI sem
+  `|| true`. Push em `main` e `master` está configurado.
+- **Validação local desta revisão:** 5 testes não-VM do escopo passaram
+  (compilação host dos probes, recusa sem imagem, wheel/sdist e dois specs).
+  **Nenhuma VM real foi arrancada nesta atualização**; a execução dos cinco
+  testes `needs_vm` fica para a validação final do lead. O README já reflete
+  `/work` e o streaming atual, por isso não foi alterado.

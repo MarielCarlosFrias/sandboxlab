@@ -1,5 +1,6 @@
 # Fork bomb contida pelo limite de processos.
 import os
+
 print("RAN_OK", flush=True)
 count = 0
 while True:

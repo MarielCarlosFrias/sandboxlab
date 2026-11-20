@@ -33,9 +33,14 @@ def strace_wrapper(log_path_inside: str) -> list[str]:
     """Prefix to wrap the sandboxed command with strace (write into the
     writable area so the host can read it afterwards)."""
     return [
-        "strace", "-f", "-qq", "-tt",
-        "-e", "trace=connect,sendto",
-        "-o", log_path_inside,
+        "strace",
+        "-f",
+        "-qq",
+        "-tt",
+        "-e",
+        "trace=connect,sendto",
+        "-o",
+        log_path_inside,
     ]
 
 

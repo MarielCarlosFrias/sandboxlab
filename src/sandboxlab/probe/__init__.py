@@ -73,8 +73,8 @@ def get_capabilities(refresh: bool = False) -> Capabilities:
                 and data.get("fingerprint") == fingerprint
             ):
                 return Capabilities(**data["capabilities"])
-        except Exception:
-            pass  # corrupt cache -> re-probe
+        except (OSError, ValueError, TypeError, KeyError):
+            data = {}  # cache inválida: refazer o probe
 
     if sys.platform.startswith("linux"):
         from .linux import probe as do_probe

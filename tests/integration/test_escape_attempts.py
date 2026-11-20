@@ -78,9 +78,7 @@ def test_network_blocked_and_logged():
 
 
 def test_forkbomb_contained():
-    report = core_run(
-        RunRequest(binary=_script("try_forkbomb.py"), timeout_s=15)
-    )
+    report = core_run(RunRequest(binary=_script("try_forkbomb.py"), timeout_s=15))
     _assert_ran(report)
     # contained: either killed by limit, or fork failed early, but the host
     # must NOT have 2000 children and the run must end.
@@ -103,18 +101,14 @@ def test_memory_hog_killed_or_contained(tmp_path):
 
 
 def test_infinite_loop_killed_by_timeout():
-    report = core_run(
-        RunRequest(binary=_script("try_infinite.py"), timeout_s=3)
-    )
+    report = core_run(RunRequest(binary=_script("try_infinite.py"), timeout_s=3))
     _assert_ran(report)
     assert report.result.timed_out is True
     assert report.risk.level.value in ("medium", "high")
 
 
 def test_big_stdout_truncated():
-    report = core_run(
-        RunRequest(binary=_script("try_big_stdout.py"), timeout_s=60)
-    )
+    report = core_run(RunRequest(binary=_script("try_big_stdout.py"), timeout_s=60))
     _assert_ran(report)
     assert report.output.truncated is True
     assert len(report.output.stdout) <= 201_000
@@ -135,7 +129,9 @@ def test_fail_closed_without_bwrap(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "sandboxlab.probe.get_capabilities",
         lambda refresh=False: models.Capabilities(
-            platform="linux", bwrap=False, bwrap_works=False,
+            platform="linux",
+            bwrap=False,
+            bwrap_works=False,
         ),
     )
     with pytest.raises(IsolationUnavailableError) as excinfo:

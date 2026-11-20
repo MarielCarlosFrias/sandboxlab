@@ -4,10 +4,10 @@ With --json, stdout carries ONLY JSON; logs go to stderr.
 Imports of heavy modules are lazy so `--help` starts fast (<200 ms).
 """
 
+# ruff: noqa: B008 -- Option/Argument são metadados declarativos do Typer.
 from __future__ import annotations
 
 import json
-from typing import Optional
 
 import typer
 
@@ -20,8 +20,8 @@ profiles_app = typer.Typer(help="Gestão de perfis de isolamento.")
 runs_app = typer.Typer(help="Histórico de execuções.")
 app.add_typer(profiles_app, name="profiles")
 app.add_typer(runs_app, name="runs")
-from .vm import vm_app as _vm_app  # noqa: E402  (typer sub-app)
-from .wsl import wsl_app as _wsl_app  # noqa: E402  (typer sub-app)
+from .vm import vm_app as _vm_app
+from .wsl import wsl_app as _wsl_app
 
 app.add_typer(_vm_app, name="vm")
 app.add_typer(_wsl_app, name="wsl")
@@ -36,80 +36,114 @@ def _fail(exc) -> None:
 @app.command()
 def run(
     binary: str = typer.Argument(..., help="Programa a executar no sandbox."),
-    args: Optional[list[str]] = typer.Argument(
+    args: list[str] | None = typer.Argument(
         None, help="Argumentos para o programa (após --)."
     ),
-    profile: str = typer.Option("strict", "--profile", "-p", help="Perfil de isolamento."),
-    timeout: Optional[int] = typer.Option(None, "--timeout", "-t", help="Timeout em segundos."),
-    memory: Optional[int] = typer.Option(None, "--memory", "-m", help="Limite de memória em MB."),
-    network: Optional[str] = typer.Option(
-        None, "--network", "-n",
-        help="Modo de rede: none | loopback | proxy-log | allow."
+    profile: str | None = typer.Option(
+        None,
+        "--profile",
+        "-p",
+        help="Perfil de isolamento (por omissão: settings.default_profile).",
+    ),
+    timeout: int | None = typer.Option(
+        None, "--timeout", "-t", help="Timeout em segundos."
+    ),
+    memory: int | None = typer.Option(
+        None, "--memory", "-m", help="Limite de memória em MB."
+    ),
+    network: str | None = typer.Option(
+        None,
+        "--network",
+        "-n",
+        help="Modo de rede: none | loopback | proxy-log | allow.",
     ),
     keep: bool = typer.Option(False, "--keep", help="Manter pasta temporária no fim."),
     detail: str = typer.Option("normal", "--detail", help="brief | normal | full."),
-    fields: Optional[list[str]] = typer.Option(
-        None, "--field", help="Devolver apenas estes campos do relatório."),
+    fields: list[str] | None = typer.Option(
+        None, "--field", help="Devolver apenas estes campos do relatório."
+    ),
     allow_weak_isolation: bool = typer.Option(
-        False, "--allow-weak-isolation",
-        help="Permitir isolamento fraco (nível 4). Perigoso."),
-    interpreter: Optional[str] = typer.Option(
-        None, "--interpreter",
-        help="Forçar interpretador (ex.: python3, sh, /usr/bin/perl)."),
+        False,
+        "--allow-weak-isolation",
+        help="Permitir isolamento fraco (nível 4). Perigoso.",
+    ),
+    interpreter: str | None = typer.Option(
+        None,
+        "--interpreter",
+        help="Forçar interpretador (ex.: python3, sh, /usr/bin/perl).",
+    ),
     light: bool = typer.Option(
-        False, "--light", help="Modo leve: sem monitores pesados."),
-    writable: Optional[list[str]] = typer.Option(
-        None, "--writable", help="Diretório do host gravável (repetível)."),
-    inputs: Optional[list[str]] = typer.Option(
-        None, "--input", help="Ficheiro de entrada para o programa (repetível)."),
+        False, "--light", help="Modo leve: sem monitores pesados."
+    ),
+    writable: list[str] | None = typer.Option(
+        None, "--writable", help="Diretório do host gravável (repetível)."
+    ),
+    inputs: list[str] | None = typer.Option(
+        None, "--input", help="Ficheiro de entrada para o programa (repetível)."
+    ),
     entrypoint: str = typer.Option(
-        "", "--entrypoint",
-        help="Ficheiro a executar dentro de uma pasta (bundle)."),
+        "", "--entrypoint", help="Ficheiro a executar dentro de uma pasta (bundle)."
+    ),
     monitor: bool = typer.Option(
-        False, "--monitor",
+        False,
+        "--monitor",
         help="Observar syscalls e os ficheiros que o programa usa (strace).",
     ),
     share_display: bool = typer.Option(
-        False, "--share-display",
+        False,
+        "--share-display",
         help="Partilhar a sessão gráfica (ENFRAQUECE O ISOLAMENTO).",
     ),
     share_audio: bool = typer.Option(
-        False, "--share-audio",
+        False,
+        "--share-audio",
         help="Partilhar o dispositivo de som (ENFRAQUECE O ISOLAMENTO).",
     ),
-    set_values: Optional[list[str]] = typer.Option(
-        None, "--set", metavar="CHAVE=VALOR",
-        help="Limite a mudar só nesta execução (ex.: --set "
-        "max_timeout_s=120). Repetível."),
+    set_values: list[str] | None = typer.Option(
+        None,
+        "--set",
+        metavar="CHAVE=VALOR",
+        help="Apertar um teto só nesta execução (ex.: --set "
+        "max_timeout_s=120). Nunca aumenta o valor persistido. Repetível.",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Saída apenas em JSON."),
 ) -> None:
     """Executa um programa dentro do sandbox."""
     from pathlib import Path
 
     from ..core.engine import run as core_run
-    from ..core.errors import SandboxLabError, InvalidRequestError
+    from ..core.errors import InvalidRequestError, SandboxLabError
     from ..core.models import NetworkMode, RunRequest
 
     try:
         net = NetworkMode(network) if network else None
     except ValueError:
-        _fail(InvalidRequestError(
-            "Modo de rede inválido. Use: none, loopback, proxy-log ou allow."
-        ))
+        _fail(
+            InvalidRequestError(
+                "Modo de rede inválido. Use: none, loopback, proxy-log ou allow."
+            )
+        )
     if detail not in ("brief", "normal", "full"):
         _fail(InvalidRequestError("detail tem de ser brief, normal ou full."))
 
-    req_kwargs = dict(
-        binary=binary, args=args or [], profile=profile,
-        memory_mb=memory, network=net, keep=keep, detail=detail,
-        fields=fields or None, allow_weak_isolation=allow_weak_isolation,
-        interpreter=interpreter, light=light,
-        fs_writable_paths=[Path(p) for p in (writable or [])],
-        input_files=[Path(p) for p in (inputs or [])],
-        monitor_syscalls=monitor,
-        share_display=share_display,
-        share_audio=share_audio,
-    )
+    req_kwargs = {
+        "binary": binary,
+        "args": args or [],
+        "profile": profile,
+        "memory_mb": memory,
+        "network": net,
+        "keep": keep,
+        "detail": detail,
+        "fields": fields or None,
+        "allow_weak_isolation": allow_weak_isolation,
+        "interpreter": interpreter,
+        "light": light,
+        "fs_writable_paths": [Path(p) for p in (writable or [])],
+        "input_files": [Path(p) for p in (inputs or [])],
+        "monitor_syscalls": monitor,
+        "share_display": share_display,
+        "share_audio": share_audio,
+    }
     if entrypoint:
         req_kwargs["entrypoint"] = entrypoint
     if timeout is not None:
@@ -134,7 +168,7 @@ def run(
     try:
         signal.signal(signal.SIGINT, _on_sigint)
     except ValueError:
-        previous = None   # not in the main thread
+        previous = None  # not in the main thread
     req_kwargs["cancel_event"] = cancel_event
     try:
         req = RunRequest(**req_kwargs)
@@ -173,11 +207,13 @@ def _print_human(report) -> None:
 
 @app.command()
 def settings(
-    set_values: Optional[list[str]] = typer.Option(
-        None, "--set", metavar="CHAVE=VALOR",
-        help="Alterar e gravar uma definição (repetível)."),
-    reset: bool = typer.Option(
-        False, "--reset", help="Repor as predefinições."),
+    set_values: list[str] | None = typer.Option(
+        None,
+        "--set",
+        metavar="CHAVE=VALOR",
+        help="Alterar e gravar uma definição (repetível).",
+    ),
+    reset: bool = typer.Option(False, "--reset", help="Repor as predefinições."),
     json_output: bool = typer.Option(False, "--json", help="Saída apenas em JSON."),
 ) -> None:
     """Mostra (ou altera) as definições do SandboxLab.
@@ -198,10 +234,10 @@ def settings(
         current = Settings.load()
         if reset:
             current = Settings.defaults()
-            current.save()
         if set_values:
-            overrides = parse_overrides(list(set_values))
-            current = current.with_overrides(overrides)
+            changes = parse_overrides(list(set_values))
+            current = current.with_changes(changes)
+        if reset or set_values:
             current.save()
     except SettingsError as exc:
         typer.secho(f"Definição inválida: {exc}", fg=typer.colors.RED, err=True)
@@ -222,7 +258,9 @@ def settings(
 
 @app.command()
 def probe(
-    refresh: bool = typer.Option(False, "--refresh", help="Ignorar a cache e re-testar."),
+    refresh: bool = typer.Option(
+        False, "--refresh", help="Ignorar a cache e re-testar."
+    ),
     json_output: bool = typer.Option(False, "--json", help="Saída apenas em JSON."),
 ) -> None:
     """Mostra as capacidades de isolamento desta máquina."""
@@ -239,8 +277,10 @@ def probe(
     for key, value in caps.model_dump().items():
         mark = "sim" if value is True else ("não" if value is False else value)
         typer.echo(f"  {key}: {mark}")
-    typer.echo(f"\nMelhor nível de isolamento disponível: "
-               f"{level if level is not None else 'nenhum'}")
+    typer.echo(
+        f"\nMelhor nível de isolamento disponível: "
+        f"{level if level is not None else 'nenhum'}"
+    )
 
 
 @profiles_app.command("list")
@@ -248,8 +288,8 @@ def profiles_list(
     json_output: bool = typer.Option(False, "--json", help="Saída apenas em JSON."),
 ) -> None:
     """Lista os perfis de isolamento disponíveis."""
-    from ..profiles.loader import load_profiles
     from ..core.errors import SandboxLabError
+    from ..profiles.loader import load_profiles
 
     try:
         profiles = load_profiles()
@@ -257,10 +297,13 @@ def profiles_list(
         _fail(exc)
         return
     if json_output:
-        typer.echo(json.dumps(
-            {n: p.model_dump(mode="json") for n, p in profiles.items()},
-            ensure_ascii=False, indent=2,
-        ))
+        typer.echo(
+            json.dumps(
+                {n: p.model_dump(mode="json") for n, p in profiles.items()},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return
     for name, p in sorted(profiles.items()):
         origem = "builtin" if p.builtin else "personalizado"
@@ -277,8 +320,8 @@ def runs_list(
     json_output: bool = typer.Option(False, "--json"),
 ) -> None:
     """Lista execuções anteriores."""
-    from ..report.store import list_runs
     from ..core.errors import SandboxLabError
+    from ..report.store import list_runs
 
     try:
         runs = list_runs(limit)
@@ -306,8 +349,8 @@ def runs_show(
     json_output: bool = typer.Option(False, "--json"),
 ) -> None:
     """Mostra o relatório completo de uma execução."""
-    from ..report.store import load_report
     from ..core.errors import SandboxLabError
+    from ..report.store import load_report
 
     try:
         report = load_report(run_id)

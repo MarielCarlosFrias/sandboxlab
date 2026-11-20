@@ -1,49 +1,108 @@
-# CI do SandboxLab (spec §8.2): ubuntu-latest + windows-latest.
-# No Ubuntu corre a suite COMPLETA (bwrap funciona nos runners);
-# no Windows corre a suite sem os testes needs_bwrap.
+# CI do SandboxLab: testes, distribuição Python e binários PyInstaller.
 
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   pull_request:
 
 jobs:
   linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Instalar bwrap e strace
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap strace
+      - name: Instalar o projeto com extras
+        run: python -m pip install -e ".[dev,gui,api,mcp]"
+      - name: Ruff e formatação
+        run: |
+          ruff check src tests
+          ruff format --check src tests
+      - name: Suite completa
+        run: pytest -q --tb=short -rA
+
+  windows:
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Instalar o projeto com extras
+        run: python -m pip install -e ".[dev,gui,api,mcp]"
+      - name: Ruff e formatação
+        run: |
+          ruff check src tests
+          ruff format --check src tests
+      - name: Suite sem needs_bwrap
+        run: pytest -m "not needs_bwrap" -q --tb=short -rA
+
+  python-package:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Instalar bwrap e strace
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap strace
-      - name: Instalar o projeto com extras
-        run: pip install -e ".[dev,gui,api,mcp]"
-      - name: Ruff (erros F)
-        run: ruff check src --select F
-      - name: Suite completa
-        run: pytest -q --tb=short -rf
+      - name: Instalar ferramenta de build
+        run: python -m pip install build
+      - name: Construir wheel e sdist
+        run: python -m build
+      - name: Verificar fontes do guest e dependência Windows
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import tarfile
+          import zipfile
 
-  windows:
-    runs-on: windows-latest
-    env:
-      QT_QPA_PLATFORM: offscreen
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Instalar o projeto com extras
-        run: pip install -e ".[dev,gui,api,mcp]"
-      - name: Ruff (erros F)
-        run: ruff check src --select F
-      - name: Suite sem needs_bwrap
-        run: pytest -m "not needs_bwrap" -q --tb=short -rf
+          wheel_path = next(Path("dist").glob("*.whl"))
+          sdist_path = next(Path("dist").glob("*.tar.gz"))
+          with zipfile.ZipFile(wheel_path) as wheel:
+              names = set(wheel.namelist())
+              for source in ("agent.c", "init.c"):
+                  assert f"sandboxlab/vm/{source}" in names, source
+              metadata_name = next(
+                  name for name in names if name.endswith(".dist-info/METADATA")
+              )
+              metadata = wheel.read(metadata_name).decode("utf-8")
+              requirement = next(
+                  line for line in metadata.splitlines()
+                  if line.startswith("Requires-Dist: pywin32")
+              )
+              assert "sys_platform" in requirement and "win32" in requirement
+          with tarfile.open(sdist_path, "r:gz") as sdist:
+              names = set(sdist.getnames())
+              for source in ("agent.c", "init.c"):
+                  assert any(
+                      name.endswith(f"/src/sandboxlab/vm/{source}")
+                      for name in names
+                  ), source
+          print(f"Conteúdo verificado: {wheel_path} e {sdist_path}")
+          PY
+      - name: Smoke da CLI instalada a partir da wheel
+        run: |
+          python -m venv .smoke-venv
+          .smoke-venv/bin/python -m pip install dist/*.whl
+          .smoke-venv/bin/sandboxlab --help
+          XDG_CONFIG_HOME="$RUNNER_TEMP/sandboxlab-config" XDG_DATA_HOME="$RUNNER_TEMP/sandboxlab-data" .smoke-venv/bin/sandboxlab probe --json > "$RUNNER_TEMP/sandboxlab-probe.json"
+          python -c 'import json, os; data = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "sandboxlab-probe.json"), encoding="utf-8")); assert "platform" in data and "isolation_level" in data; print("CLI wheel smoke: probe JSON válido")'
 
-  # Executáveis de distribution (spec §8.2): o PyInstaller não cruza
-  # plataformas, por isso o .exe é construído no próprio runner do Windows.
+  # O PyInstaller não cruza plataformas: cada executável é construído no seu OS.
   build-linux:
     runs-on: ubuntu-latest
     steps:
@@ -52,19 +111,44 @@ jobs:
         with:
           python-version: "3.12"
       - name: Instalar o projeto e o PyInstaller
-        run: pip install -e ".[dev,gui,api,mcp]" pyinstaller
+        run: python -m pip install -e ".[dev,gui,api,mcp]" pyinstaller
       - name: Build do CLI
         run: pyinstaller sandboxlab.spec --noconfirm
       - name: Build da GUI
         run: pyinstaller sandboxlab-gui.spec --noconfirm
-      - name: Testar o binário do CLI
+      - name: Smoke real do binário CLI
         run: |
           ./dist/sandboxlab --help
-          ./dist/sandboxlab probe --json
-      - name: Testar o binário da GUI (sem ecrã)
+          XDG_CONFIG_HOME="$RUNNER_TEMP/sandboxlab-frozen-config" XDG_DATA_HOME="$RUNNER_TEMP/sandboxlab-frozen-data" ./dist/sandboxlab probe --json > "$RUNNER_TEMP/sandboxlab-frozen-probe.json"
+          python -c 'import json, os; data = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "sandboxlab-frozen-probe.json"), encoding="utf-8")); assert "platform" in data and "isolation_level" in data; print("CLI frozen smoke: probe JSON válido")'
+      - name: Smoke da GUI sem esconder crashes
         env:
           QT_QPA_PLATFORM: offscreen
-        run: timeout 20 ./dist/sandboxlab-gui || true
+        run: |
+          python - ./dist/sandboxlab-gui <<'PY'
+          import subprocess
+          import sys
+          import time
+
+          process = subprocess.Popen([sys.argv[1]])
+          try:
+              time.sleep(10)
+              returncode = process.poll()
+              if returncode is not None:
+                  raise SystemExit(
+                      f"A GUI terminou durante o smoke (exit {returncode})."
+                  )
+              print("GUI smoke: janela viva durante 10 segundos")
+          finally:
+              if process.poll() is None:
+                  process.terminate()
+                  try:
+                      process.wait(timeout=10)
+                  except subprocess.TimeoutExpired:
+                      process.kill()
+                      process.wait()
+                      raise
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: sandboxlab-linux
@@ -74,19 +158,25 @@ jobs:
 
   build-windows:
     runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Instalar o projeto e o PyInstaller
-        run: pip install -e ".[dev,gui,api,mcp]" pyinstaller
-      - name: Build do executável
+        run: python -m pip install -e ".[dev,gui,api,mcp]" pyinstaller
+      - name: Build do CLI
         run: pyinstaller sandboxlab.spec --noconfirm
       - name: Build da GUI
         run: pyinstaller sandboxlab-gui.spec --noconfirm
-      - name: Testar o executável
-        run: .\dist\sandboxlab.exe --help
+      - name: Smoke real do executável CLI
+        run: >-
+          python -c "import json, subprocess; subprocess.run([r'.\dist\sandboxlab.exe', '--help'], check=True); data = json.loads(subprocess.check_output([r'.\dist\sandboxlab.exe', 'probe', '--json'], text=True)); assert 'platform' in data and 'isolation_level' in data; print('CLI Windows smoke: probe JSON válido')"
+      - name: Smoke da GUI sem esconder crashes
+        run: >-
+          python -c "import subprocess, time; process = subprocess.Popen([r'.\dist\sandboxlab-gui.exe']); time.sleep(10); returncode = process.poll(); assert returncode is None, f'A GUI terminou durante o smoke (exit {returncode})'; print('GUI Windows smoke: janela viva durante 10 segundos'); process.terminate(); process.wait(timeout=10)"
       - uses: actions/upload-artifact@v4
         with:
           name: sandboxlab-windows

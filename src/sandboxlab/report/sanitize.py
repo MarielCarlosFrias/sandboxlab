@@ -11,7 +11,7 @@ import re
 
 _CONTROL_RE = re.compile(
     r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]"  # keep \n and \t
-    r"|\x1b\[[0-9;]*[A-Za-z]"            # strip ANSI escape sequences
+    r"|\x1b\[[0-9;]*[A-Za-z]"  # strip ANSI escape sequences
 )
 
 MAX_FIELD_CHARS = 200_000

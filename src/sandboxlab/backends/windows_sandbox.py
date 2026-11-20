@@ -18,33 +18,47 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from typing import Any, Self
 from xml.sax.saxutils import escape as xml_escape
 
 from ..core.config import data_dir
-from ..core.errors import InternalError
+from ..core.errors import InternalError, InvalidRequestError
 from ..core.models import (
     Capabilities,
+    NetworkMode,
     Profile,
     Report,
     RunRequest,
 )
-from .base import RawResult, RunContext, reject_bundle, timeout_of
-from typing import Any
+from .base import (
+    RawResult,
+    RunContext,
+    communicate_bounded,
+    reject_bundle,
+    timeout_of,
+    truncate_output,
+)
 
 OUTPUT_DIR_NAME = "sandboxlab-out"
 LOCK_MAX_AGE_S = 3600
 
 
-def build_wsb_content(input_dir: str, output_dir: str, command: str) -> str:
+def build_wsb_content(
+    input_dir: str,
+    output_dir: str,
+    command: str,
+    memory_mb: int | None = None,
+) -> str:
     """Pure: the .wsb XML for one run (testable on any OS).
 
     Networking and vGPU disabled (§8.2); input read-only; output is the
-    single writable mapping.
+    single writable mapping. MemoryInMB is emitted only when requested.
     """
+    memory = f"  <MemoryInMB>{int(memory_mb)}</MemoryInMB>\n" if memory_mb else ""
     return f"""<Configuration>
   <Networking>Disable</Networking>
   <VGpu>Disable</VGpu>
-  <MappedFolders>
+{memory}  <MappedFolders>
     <MappedFolder>
       <HostFolder>{xml_escape(input_dir)}</HostFolder>
       <ReadOnly>true</ReadOnly>
@@ -61,23 +75,22 @@ def build_wsb_content(input_dir: str, output_dir: str, command: str) -> str:
 """
 
 
-def sandbox_command(
-    program_name: str, args: list[str], interpreter: str | None
-) -> str:
+def sandbox_command(program_name: str, args: list[str], interpreter: str | None) -> str:
     """Pure: the cmd.exe line that runs the program and captures output.
 
     In the sandbox, mapped folders appear under the desktop
-    (C:\\Users\\WDAGUtilityAccount\\Desktop\\<name>).
+    (C:/Users/WDAGUtilityAccount/Desktop/<name>).
     """
     desktop = r"%USERPROFILE%\Desktop"
     out = rf"{desktop}\{OUTPUT_DIR_NAME}"
     exe = rf"{desktop}\sandboxlab-in\{program_name}"
+    invocation = f'"{exe}"'
     if interpreter and interpreter.strip():
-        exe = f"{interpreter.strip()} {exe}"
+        invocation = f'"{interpreter.strip()}" "{exe}"'
     argv = " ".join(f'"{a}"' for a in args)
     return (
         f'cmd.exe /c mkdir "{out}" 2>nul & '
-        f'"{exe}" {argv} > "{out}\\stdout.txt" 2> "{out}\\stderr.txt"'
+        f'{invocation} {argv} > "{out}\\stdout.txt" 2> "{out}\\stderr.txt"'
     )
 
 
@@ -94,7 +107,7 @@ class _InstanceLock:
         self._acquired = False
         self.degraded_reason: str | None = None
 
-    def __enter__(self) -> "_InstanceLock":
+    def __enter__(self) -> Self:
         try:
             if self.path.exists():
                 age = time.time() - self.path.stat().st_mtime
@@ -134,6 +147,44 @@ def windows_sandbox_exe() -> str | None:
     return exe if os.path.isfile(exe) else None
 
 
+def _validate_options(req: RunRequest, profile: Profile) -> None:
+    network = req.network or profile.network
+    if network != NetworkMode.NONE:
+        raise InvalidRequestError(
+            f"Windows Sandbox só executa aqui com network=none; o modo "
+            f"'{network.value}' não está implementado no .wsb desta execução."
+        )
+    unsupported = []
+    if req.monitor_syscalls or profile.monitor_syscalls:
+        unsupported.append("monitor_syscalls")
+    if req.cpu_percent or profile.cpu_percent:
+        unsupported.append("cpu_percent")
+    if req.max_processes or profile.max_processes:
+        unsupported.append("max_processes")
+    if req.fs_writable_paths:
+        unsupported.append("fs_writable_paths")
+    if req.share_display:
+        unsupported.append("share_display")
+    if req.share_audio:
+        unsupported.append("share_audio")
+    if req.light:
+        unsupported.append("light")
+    if unsupported:
+        raise InvalidRequestError(
+            "Opções não suportadas pelo backend Windows Sandbox: "
+            + ", ".join(unsupported)
+        )
+
+
+def _read_capped(path: Path, max_out: int) -> tuple[bytes, bool]:
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(max_out + 1)
+    except OSError:
+        return b"", False
+    return truncate_output(data, max_out)
+
+
 class WindowsSandboxBackend:
     name = "windows-sandbox"
     isolation_level = 2
@@ -151,6 +202,7 @@ class WindowsSandboxBackend:
     ) -> Report:
         from .bwrap import detect_program_kind
 
+        _validate_options(req, profile)
         # A folder could be mapped natively (the .wsb maps a read-only
         # folder) — not implemented yet; refuse clearly (D32).
         reject_bundle(req)
@@ -173,8 +225,11 @@ class WindowsSandboxBackend:
 
         command = sandbox_command(req.binary.name, req.args, req.interpreter)
         wsb = workdir / f"sandboxlab-{report.run_id}.wsb"
+        memory_mb = req.memory_mb or profile.memory_mb
         wsb.write_text(
-            build_wsb_content(str(input_dir), str(output_dir), command),
+            build_wsb_content(
+                str(input_dir), str(output_dir), command, memory_mb=memory_mb
+            ),
             encoding="utf-8",
         )
 
@@ -184,19 +239,47 @@ class WindowsSandboxBackend:
 
         t0 = time.monotonic()
         timed_out = False
+        cancelled = False
         lock_warnings: list[str] = []
         try:
             with _InstanceLock() as lock:
                 if lock.degraded_reason:
                     lock_warnings.append(lock.degraded_reason)
-                try:
-                    subprocess.run(
-                        [windows_sandbox_exe(), str(wsb)],
-                        timeout=timeout_of(req, profile) + 30,
-                        capture_output=True,
-                    )
-                except subprocess.TimeoutExpired:
-                    timed_out = True
+                proc = subprocess.Popen(
+                    [windows_sandbox_exe(), str(wsb)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    stdin=subprocess.DEVNULL,
+                )
+
+                def stop_sandbox(_reason: str) -> None:
+                    try:
+                        if os.name == "nt":
+                            # Only this launcher tree; the instance lock
+                            # prevents another Sandbox owned by this app.
+                            subprocess.run(
+                                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                timeout=10,
+                                check=False,
+                            )
+                        else:  # useful for cross-platform tests
+                            proc.kill()
+                    except (OSError, subprocess.TimeoutExpired):
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
+
+                captured = communicate_bounded(
+                    proc,
+                    timeout_of(req, profile) + 30,
+                    cancel_event=req.cancel_event,
+                    on_stop=stop_sandbox,
+                )
+                timed_out = captured.timed_out
+                cancelled = captured.cancelled
         finally:
             wall_ms = int((time.monotonic() - t0) * 1000)
 
@@ -206,35 +289,50 @@ class WindowsSandboxBackend:
         after = snapshot_dir(output_dir)
         diff = diff_snapshots(before, after)
 
-        stdout_bytes = b""
-        stderr_bytes = b""
-        for entry in diff.created + diff.modified:
-            if entry.path == "stdout.txt":
-                stdout_bytes = (output_dir / entry.path).read_bytes()
-            elif entry.path == "stderr.txt":
-                stderr_bytes = (output_dir / entry.path).read_bytes()
+        max_out = profile.max_output_bytes
+        if settings is not None:
+            max_out = min(max_out, getattr(settings, "max_output_bytes", max_out))
+        stdout_bytes, stdout_truncated = _read_capped(
+            output_dir / "stdout.txt", max_out
+        )
+        stderr_bytes, stderr_truncated = _read_capped(
+            output_dir / "stderr.txt", max_out
+        )
 
         raw = RawResult(
             exit_code=None,  # WSB does not propagate exit codes (honest)
             signal=None,
             timed_out=timed_out,
+            cancelled=cancelled,
             stdout=stdout_bytes,
             stderr=stderr_bytes,
+            stdout_truncated=stdout_truncated,
+            stderr_truncated=stderr_truncated,
             wall_time_ms=wall_ms,
             monitors_unavailable=[
                 *lock_warnings,
                 "exit code do programa não é propagado pelo Windows Sandbox",
-                "recursos e tentativas de rede não monitorizados neste "
-                "backend (rede desligada pelo .wsb)",
+                (
+                    "recursos e tentativas de rede não monitorizados neste "
+                    "backend (rede desligada pelo .wsb)"
+                ),
                 "só corre uma instância de cada vez (§8.2)",
+                (
+                    "taskkill termina a árvore do launcher; o Windows Sandbox "
+                    "não expõe um identificador de VM por execução a este backend"
+                ),
             ],
         )
         ctx = RunContext(
-            run_id=report.run_id, workdir=workdir,
-            sandbox_dir=input_dir, writable_dir=output_dir,
+            run_id=report.run_id,
+            workdir=workdir,
+            sandbox_dir=input_dir,
+            writable_dir=output_dir,
         )
         ctx.extra["fs_snapshot_before"] = before
         ctx.extra["fs_diff_override"] = diff
+        ctx.extra["command"] = [str(windows_sandbox_exe()), str(wsb)]
+        ctx.extra["program_argv"] = [req.binary.name, *req.args]
         report.duration_ms = wall_ms
         try:
             finished = finish_report(report, raw, req, profile, ctx)

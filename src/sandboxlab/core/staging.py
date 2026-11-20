@@ -1,9 +1,13 @@
 """Staging cache (spec fase 8: «cache de snapshots»).
 
-Repeated runs of the same binary + inputs skip the copy step: files are
-hardlinked from a content-addressed cache under <data_dir>/staging/.
-Hardlinks are safe because /sandbox is mounted read-only inside the sandbox;
-the cache inode itself never receives writes from the sandboxed program.
+Repeated runs of the same binary + inputs reuse a content-addressed
+cache under <data_dir>/staging/. Cache population used to hardlink the
+original and staging used to hardlink the cache. That made the backend's
+chmod(0755) change both the source and every other staged copy.
+
+Both boundaries now use private-inode copies. A copy is installed with an
+atomic replace, so even a pre-existing hardlink/symlink at the destination is
+never opened for writing.
 
 The cache is bounded: only the N most recent entries are kept.
 """
@@ -13,9 +17,11 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 from ..core.config import data_dir
+from .errors import InvalidRequestError
 
 CACHE_SUBDIR = "staging"
 MAX_CACHE_ENTRIES = 50
@@ -24,6 +30,8 @@ _HASH_CHUNK = 1 << 16
 
 def _sha256(path: Path) -> str:
     h = hashlib.sha256()
+    if path.is_symlink():
+        return "unreadable"
     try:
         with path.open("rb") as fh:
             while chunk := fh.read(_HASH_CHUNK):
@@ -48,20 +56,29 @@ def _cache_root() -> Path:
     return root
 
 
-def _same_inode(a: Path, b: Path) -> bool:
-    try:
-        return os.path.samestat(a.stat(), b.stat())
-    except OSError:
-        return False
+def _copy_private(src: Path, dest: Path) -> None:
+    """Copy *src* to a new inode and atomically install it at *dest*.
 
+    copy2(src, dest) alone is insufficient: if dest is an existing hardlink
+    it writes through to every name of that inode, and if it is a symlink it
+    follows the link. Copying to a private temporary file and replacing the
+    directory entry avoids both cases. It also means a later chmod of a
+    staged executable cannot modify the source or cache.
+    """
+    if src.is_symlink():
+        raise InvalidRequestError("Ligações simbólicas não são permitidas.")
 
-def _link_or_copy(src: Path, dest: Path) -> None:
-    if dest.exists() and _same_inode(src, dest):
-        return  # already staged via hardlink — nothing to do
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.tmp-", dir=str(dest.parent))
+    os.close(fd)
+    tmp = Path(tmp_name)
     try:
-        os.link(src, dest)
-    except OSError:  # cross-device, exists, or hardlinks unavailable
-        shutil.copy2(src, dest)
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dest)
+    finally:
+        try:
+            tmp.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def _prune(keep: int | None = None) -> None:
@@ -69,8 +86,7 @@ def _prune(keep: int | None = None) -> None:
     root = _cache_root()
     try:
         entries = [
-            d for d in root.iterdir()
-            if d.is_dir() and not d.name.startswith(".tmp-")
+            d for d in root.iterdir() if d.is_dir() and not d.name.startswith(".tmp-")
         ]
     except OSError:
         return
@@ -88,16 +104,17 @@ def _cache_complete(cached_dir: Path, binary: Path, input_files: list[Path]) -> 
     Guards against reading a HALF-BUILT entry while another thread is
     populating it (the parallel-runs race found by the escape suite).
     """
-    if not cached_dir.is_dir():
+    if cached_dir.is_symlink() or not cached_dir.is_dir():
         return False
     names = {binary.name, *(f.name for f in input_files)}
-    return all((cached_dir / name).is_file() for name in names)
+    return all(
+        not (cached_dir / name).is_symlink() and (cached_dir / name).is_file()
+        for name in names
+    )
 
 
-def stage_with_cache(
-    binary: Path, input_files: list[Path], dest_dir: Path
-) -> str:
-    """Populate dest_dir from the cache (hardlink) or fill it by copying.
+def stage_with_cache(binary: Path, input_files: list[Path], dest_dir: Path) -> str:
+    """Populate dest_dir with private-inode copies from the cache.
 
     Returns the cache key used. The staged files in dest_dir are the ones
     the sandbox will mount read-only.
@@ -117,9 +134,11 @@ def stage_with_cache(
         tmp = root / f".tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         try:
             tmp.mkdir()
-            _link_or_copy(binary, tmp / binary.name)
+            # Never hardlink the caller's files into the cache: the cache
+            # must own its inodes from the moment the entry is published.
+            _copy_private(binary, tmp / binary.name)
             for src in input_files:
-                _link_or_copy(src, tmp / src.name)
+                _copy_private(src, tmp / src.name)
             try:
                 os.rename(tmp, cached_dir)  # atomic publish
             except OSError:
@@ -132,7 +151,9 @@ def stage_with_cache(
             os.utime(cached_dir, None)  # LRU refresh for pruning
             names = [binary.name, *(f.name for f in input_files)]
             for name in names:
-                _link_or_copy(cached_dir / name, dest_dir / name)
+                # The backend chmods the staged binary. A private inode
+                # keeps that metadata change out of the shared cache.
+                _copy_private(cached_dir / name, dest_dir / name)
             _prune()
             return key
         except OSError:
@@ -142,16 +163,10 @@ def stage_with_cache(
     return key
 
 
-def _copy_direct(
-    binary: Path, input_files: list[Path], dest_dir: Path
-) -> None:
-    """Last-resort copy. Idempotent: a file already staged (same inode)
-    must not raise SameFileError (parallel-runs race)."""
+def _copy_direct(binary: Path, input_files: list[Path], dest_dir: Path) -> None:
+    """Last-resort copy with the same private-inode guarantee as the cache."""
     for src in (binary, *input_files):
-        dst = dest_dir / src.name
-        if dst.exists() and _same_inode(src, dst):
-            continue
-        shutil.copy2(src, dst)
+        _copy_private(src, dest_dir / src.name)
 
 
 def clear_cache() -> int:

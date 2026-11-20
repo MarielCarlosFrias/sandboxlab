@@ -1,0 +1,320 @@
+"""Focused regressions for the hardened QEMU microVM backend."""
+
+from __future__ import annotations
+
+import base64
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import sandboxlab.backends.qemu_vm as qemu
+from sandboxlab.core.errors import InternalError, InvalidRequestError
+from sandboxlab.core.models import Capabilities, Profile, RunRequest
+
+
+class FakeProc:
+    def __init__(self, pid: int = 4321) -> None:
+        self.pid = pid
+        self.waited = False
+
+    def poll(self):
+        return 0
+
+    def wait(self, timeout=None):
+        self.waited = True
+        return 0
+
+    def kill(self):
+        return None
+
+
+class FakeSampler:
+    def __init__(self, pid: int) -> None:
+        self.cpu_time_ms = 12
+        self.peak_memory_mb = 34.0
+        self.max_processes = 2
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return None
+
+
+class FakeAgent:
+    def __init__(self, events=(), on_recv=None) -> None:
+        self.events = list(events)
+        self.on_recv = on_recv
+        self.sent = None
+        self.closed = False
+        self.last_error = None
+
+    def send(self, message, cancel_event=None):
+        self.sent = message
+
+    def recv(self, timeout_s):
+        if self.on_recv is not None:
+            self.on_recv()
+        if self.events:
+            return self.events.pop(0)
+        self.closed = True
+        self.last_error = "EOF de teste"
+        return None
+
+    def close(self):
+        self.closed = True
+
+
+def output_event(stream: str, data: bytes) -> dict:
+    return {
+        "event": stream,
+        "data_b64": base64.b64encode(data).decode("ascii"),
+    }
+
+
+def successful_events() -> list[dict]:
+    return [
+        output_event("stdout", b"abcdef"),
+        output_event("stderr", b"xyz"),
+        {"event": "result", "exit_code": 7, "signal": 9, "timed_out": True},
+        {"event": "fs_diff", "created": [{"path": ".hidden", "size": 1}]},
+    ]
+
+
+def install_fake_run(monkeypatch, tmp_path: Path, agent, clock=None):
+    workdir = tmp_path / "work"
+    image = tmp_path / "image"
+    workdir.mkdir()
+    image.mkdir()
+    binary = tmp_path / "program"
+    binary.write_bytes(b"ELF")
+    req = RunRequest(
+        binary=binary,
+        timeout_s=3,
+        memory_mb=128,
+        max_processes=8,
+        cpu_percent=50,
+    )
+    proc = FakeProc()
+    released = []
+    monkeypatch.setattr(qemu, "reserve_guest_cid", lambda run_id: (33, object()))
+    monkeypatch.setattr(qemu, "release_guest_cid", released.append)
+    monkeypatch.setattr(qemu.subprocess, "Popen", lambda *a, **kw: proc)
+    monkeypatch.setattr(
+        qemu.QemuVmBackend, "_build_input_disk", lambda self, req, wd: None
+    )
+    monkeypatch.setattr("sandboxlab.monitor.resources.ResourceSampler", FakeSampler)
+    monkeypatch.setattr("sandboxlab.core.runlog.runs_dir", lambda: tmp_path / "runs")
+
+    def connect(cid, cancel_event=None):
+        if clock is not None:
+            clock.now += 20.0
+        return agent
+
+    monkeypatch.setattr(qemu, "connect_agent", connect)
+    if clock is not None:
+        monkeypatch.setattr(qemu.time, "monotonic", lambda: clock.now)
+    return req, workdir, image, proc, released
+
+
+def test_guest_cid_accepts_alphanumeric_ids():
+    value = qemu.guest_cid_for("run-Z09alpha")
+    assert 3 <= value <= 65535
+    assert value == qemu.guest_cid_for("run-Z09alpha")
+    assert value != qemu.guest_cid_for("run-Z09alphb")
+
+
+def test_output_capture_is_bounded_and_live(tmp_path, monkeypatch):
+    monkeypatch.setattr("sandboxlab.core.runlog.runs_dir", lambda: tmp_path / "runs")
+    capture = qemu._OutputCapture("abcXYZ", 4)
+    capture.append("stdout", b"abcdef")
+    capture.append("stderr", b"12345")
+    # The bytes are visible BEFORE close and the files are capped as well.
+    assert (tmp_path / "runs/abcXYZ/stdout.log").read_bytes() == b"abcd"
+    assert (tmp_path / "runs/abcXYZ/stderr.log").read_bytes() == b"1234"
+    assert bytes(capture.stdout) == b"abcd"
+    assert bytes(capture.stderr) == b"1234"
+    assert capture.stdout_truncated and capture.stderr_truncated
+    capture.close()
+
+
+def test_output_limit_uses_stricter_profile_and_settings():
+    profile = Profile(name="vm", max_output_bytes=500)
+    assert qemu._output_limit(profile, SimpleNamespace(max_output_bytes=200)) == 200
+    assert qemu._output_limit(profile, SimpleNamespace(max_output_bytes=900)) == 500
+    assert qemu._output_limit(profile, None) == 500
+
+
+def test_run_consumes_result_flags_caps_output_and_excludes_boot(tmp_path, monkeypatch):
+    agent = FakeAgent(successful_events())
+    clock = SimpleNamespace(now=100.0)
+    req, workdir, image, proc, released = install_fake_run(
+        monkeypatch, tmp_path, agent, clock
+    )
+    backend = qemu.QemuVmBackend()
+    boot_ms, raw, entries = backend._run_in_vm(
+        req,
+        workdir,
+        image,
+        Capabilities(platform="linux", vm_accel="kvm", cpu_count=2),
+        profile=Profile(name="vm", max_output_bytes=4),
+        settings=SimpleNamespace(max_output_bytes=6),
+        run_id="abcXYZ",
+    )
+    assert boot_ms == 20_000
+    assert raw.wall_time_ms < 1_000  # twenty boot seconds are not program time
+    assert raw.exit_code == 7 and raw.signal == 9 and raw.timed_out
+    assert raw.stdout == b"abcd" and raw.stdout_truncated
+    assert raw.stderr == b"xyz" and not raw.stderr_truncated
+    assert entries[0]["path"] == ".hidden"
+    assert agent.sent["limits"]["cpu_percent"] == 50
+    assert agent.sent["limits"]["timeout_s"] == 3
+    assert any("cpu_percent=50%" in note for note in raw.monitors_unavailable)
+    assert agent.closed and proc.waited and len(released) == 1
+    assert (tmp_path / "runs/abcXYZ/stdout.log").read_bytes() == b"abcd"
+
+
+def test_cancel_during_boot_returns_cancelled_and_cleans_up(tmp_path, monkeypatch):
+    event = threading.Event()
+    event.set()
+    req, workdir, image, proc, released = install_fake_run(
+        monkeypatch, tmp_path, FakeAgent(successful_events())
+    )
+    req.cancel_event = event
+    monkeypatch.setattr(qemu, "connect_agent", lambda cid, cancel_event=None: None)
+    _boot_ms, raw, entries = qemu.QemuVmBackend()._run_in_vm(
+        req,
+        workdir,
+        image,
+        Capabilities(platform="linux", vm_accel="kvm"),
+        profile=Profile(name="vm"),
+        run_id="cancelBoot1",
+    )
+    assert raw.cancelled and not raw.timed_out and raw.exit_code is None
+    assert raw.wall_time_ms == 0 and entries == []
+    assert proc.waited and len(released) == 1
+
+
+def test_cancel_during_exec_is_not_timeout(tmp_path, monkeypatch):
+    event = threading.Event()
+    agent = FakeAgent(on_recv=event.set)
+    req, workdir, image, proc, released = install_fake_run(monkeypatch, tmp_path, agent)
+    req.cancel_event = event
+    _, raw, _ = qemu.QemuVmBackend()._run_in_vm(
+        req,
+        workdir,
+        image,
+        Capabilities(platform="linux", vm_accel="kvm"),
+        profile=Profile(name="vm"),
+        run_id="cancelExec1",
+    )
+    assert raw.cancelled and not raw.timed_out
+    assert agent.closed and proc.waited and len(released) == 1
+
+
+def test_agent_eof_without_result_is_error_not_success(tmp_path, monkeypatch):
+    agent = FakeAgent()  # immediate EOF
+    req, workdir, image, proc, released = install_fake_run(monkeypatch, tmp_path, agent)
+    with pytest.raises(InternalError, match="EOF de teste"):
+        qemu.QemuVmBackend()._run_in_vm(
+            req,
+            workdir,
+            image,
+            Capabilities(platform="linux", vm_accel="kvm"),
+            profile=Profile(name="vm"),
+            run_id="eofCase1",
+        )
+    assert agent.closed and proc.waited and len(released) == 1
+
+
+def test_input_disk_error_releases_cid(tmp_path, monkeypatch):
+    released = []
+    monkeypatch.setattr(qemu, "reserve_guest_cid", lambda run_id: (4, object()))
+    monkeypatch.setattr(qemu, "release_guest_cid", released.append)
+    monkeypatch.setattr(
+        qemu.QemuVmBackend,
+        "_build_input_disk",
+        lambda self, req, wd: (_ for _ in ()).throw(InternalError("mkfs falhou")),
+    )
+    monkeypatch.setattr("sandboxlab.core.runlog.runs_dir", lambda: tmp_path / "runs")
+    binary = tmp_path / "program"
+    binary.write_bytes(b"x")
+    with pytest.raises(InternalError, match="mkfs falhou"):
+        qemu.QemuVmBackend()._run_in_vm(
+            RunRequest(binary=binary),
+            tmp_path,
+            tmp_path,
+            Capabilities(platform="linux"),
+            run_id="diskError1",
+        )
+    assert len(released) == 1
+
+
+def test_bundles_and_entrypoint_are_explicitly_rejected(tmp_path):
+    folder = tmp_path / "bundle"
+    folder.mkdir()
+    with pytest.raises(InvalidRequestError, match="bundles"):
+        qemu._validate_vm_request(RunRequest(binary=folder, entrypoint="main"))
+    binary = tmp_path / "program"
+    binary.write_bytes(b"x")
+    with pytest.raises(InvalidRequestError, match="entrypoint"):
+        qemu._validate_vm_request(RunRequest(binary=binary, entrypoint="main"))
+
+
+def test_vfat_mkfs_and_mcopy_failures_are_checked(tmp_path, monkeypatch):
+    binary = tmp_path / "program"
+    binary.write_bytes(b"1234")
+    req = RunRequest(binary=binary)
+    monkeypatch.setattr(qemu.shutil, "which", lambda name: "/bin/tool")
+    monkeypatch.setattr(
+        qemu.subprocess,
+        "run",
+        lambda *a, **kw: SimpleNamespace(returncode=1, stdout=b"", stderr=b"boom"),
+    )
+    with pytest.raises(InternalError, match="mkfs.vfat.*boom"):
+        qemu.QemuVmBackend()._build_input_disk(req, tmp_path)
+
+    def run(argv, **kwargs):
+        return SimpleNamespace(
+            returncode=1 if argv[0] == "mcopy" else 0,
+            stdout=b"",
+            stderr=b"copy boom",
+        )
+
+    monkeypatch.setattr(qemu.subprocess, "run", run)
+    with pytest.raises(InternalError, match="mcopy.*copy boom"):
+        qemu.QemuVmBackend()._build_input_disk(req, tmp_path)
+
+
+def test_vsock_recv_recovers_after_malformed_line():
+    class Sock:
+        def __init__(self):
+            self.chunks = [b"not-json\n", b'{"event":"result","exit_code":0}\n']
+
+        def settimeout(self, value):
+            pass
+
+        def recv(self, size):
+            return self.chunks.pop(0)
+
+    agent = qemu.VsockAgent(Sock())
+    assert agent.recv(1)["exit_code"] == 0
+    assert not agent.closed
+
+
+def test_vsock_send_honors_cancellation():
+    event = threading.Event()
+
+    class Sock:
+        def settimeout(self, value):
+            pass
+
+        def send(self, view):
+            event.set()
+            raise TimeoutError()
+
+    agent = qemu.VsockAgent(Sock())
+    with pytest.raises(qemu._AgentCancelled):
+        agent.send({"cmd": "exec"}, cancel_event=event)

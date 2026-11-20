@@ -46,3 +46,30 @@ def test_list_runs():
     runs = store.list_runs()
     ids = {r["run_id"] for r in runs}
     assert {"aaa", "bbb"} <= ids
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    ["", ".", "..", "../evil", "a/b", "a\\b", "/absolute", "a" * 65, "id-é"],
+)
+def test_store_and_runlog_share_traversal_safe_validation(bad_id):
+    from sandboxlab.core import runlog
+
+    with pytest.raises(InvalidRequestError):
+        store.load_report(bad_id)
+    with pytest.raises(InvalidRequestError):
+        store.save_report(_report(run_id=bad_id))
+    with pytest.raises(InvalidRequestError):
+        runlog.stdout_path(bad_id)
+    with pytest.raises(InvalidRequestError):
+        runlog.report_path(bad_id)
+
+
+def test_api_style_alphanumeric_id_is_accepted(tmp_path, monkeypatch):
+    from sandboxlab.core import runlog
+
+    monkeypatch.setattr(runlog, "runs_dir", lambda: tmp_path)
+    run_id = "abcXYZ019"
+    store.save_report(_report(run_id))
+    assert store.load_report(run_id).run_id == run_id
+    assert runlog.report_path(run_id) == tmp_path / run_id / "report.json"

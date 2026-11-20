@@ -27,9 +27,11 @@ import io
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
-from pathlib import Path
+import tempfile
+from pathlib import Path, PurePosixPath
 
 from ..core.config import vm_dir
 from ..core.errors import IsolationUnavailableError
@@ -38,6 +40,40 @@ _REQUIRED_TOOLS = ("gcc",)
 
 #: Guest module needed for the vsock transport (built-in in most kernels).
 VSOCK_MODULE = "virtio_vsock"
+_VSOCK_STATUSES = frozenset(("builtin", "module", "unknown"))
+_MODULE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*\.ko\Z")
+
+
+def _validate_version(version: str) -> str:
+    """A version is one path component, never a destination traversal."""
+    if (
+        not version
+        or version in (".", "..")
+        or "/" in version
+        or "\\" in version
+        or "\x00" in version
+    ):
+        raise IsolationUnavailableError(
+            f"Versão de imagem inválida ou insegura: {version!r}."
+        )
+    return version
+
+
+def _validate_module_name(name: str) -> str:
+    """Modules are flat, harmless file names below the guest /modules dir."""
+    if not isinstance(name, str) or _MODULE_NAME.fullmatch(name) is None:
+        raise IsolationUnavailableError(
+            f"Nome de módulo do guest inválido ou inseguro: {name!r}."
+        )
+    return name
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def host_kernel() -> Path | None:
@@ -47,8 +83,7 @@ def host_kernel() -> Path | None:
         p = Path(override)
         return p if p.is_file() and os.access(p, os.R_OK) else None
     candidates = sorted(
-        k for k in Path("/boot").glob("vmlinuz-*")
-        if os.access(k, os.R_OK)
+        k for k in Path("/boot").glob("vmlinuz-*") if os.access(k, os.R_OK)
     )
     return candidates[-1] if candidates else None
 
@@ -78,8 +113,18 @@ def kernel_config_path(kernel: Path) -> Path | None:
     if override:
         path = Path(override)
         return path if path.is_file() and os.access(path, os.R_OK) else None
-    path = Path("/boot") / f"config-{kernel_version(kernel)}"
-    return path if path.is_file() and os.access(path, os.R_OK) else None
+    # Downloaded/custom kernels commonly keep their config next to vmlinuz.
+    # Accept that layout before falling back to the host's /boot convention.
+    candidates = (
+        kernel.parent / "config",
+        kernel.parent / ".config",
+        kernel.parent / f"config-{kernel_version(kernel)}",
+        Path("/boot") / f"config-{kernel_version(kernel)}",
+    )
+    for path in candidates:
+        if path.is_file() and os.access(path, os.R_OK):
+            return path
+    return None
 
 
 def parse_kernel_config(text: str) -> dict[str, str]:
@@ -125,39 +170,63 @@ def modules_root(kernel: Path) -> Path:
 
 
 def find_module(root: Path, name: str) -> Path | None:
-    """Locate a module file (plain or zstd-compressed) by name."""
+    """Locate a module without following a symlink outside modules root."""
     if not root.is_dir():
         return None
-    for candidate in root.rglob(f"{name}.ko"):
-        if candidate.is_file():
-            return candidate
-    for candidate in root.rglob(f"{name}.ko.zst"):
-        if candidate.is_file():
-            return candidate
+    resolved_root = root.resolve()
+    for pattern in (f"{name}.ko", f"{name}.ko.zst"):
+        for candidate in root.rglob(pattern):
+            try:
+                resolved = candidate.resolve(strict=True)
+                resolved.relative_to(resolved_root)
+            except (OSError, ValueError):
+                continue
+            if resolved.is_file():
+                return resolved
     return None
 
 
 def module_dependencies(root: Path, target: Path) -> list[Path]:
-    """Dependencies of a module, from modules.dep (deps first, recursively)."""
+    """Dependencies of a module, from modules.dep (deps first, recursively).
+
+    Every path in modules.dep must stay below root. A malformed dependency
+    list is an error, not a reason to read an arbitrary host file.
+    """
     dep_file = root / "modules.dep"
     if not dep_file.is_file():
         return []
     try:
         lines = dep_file.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return []
+        target_rel = (
+            target.resolve(strict=True)
+            .relative_to(root.resolve(strict=True))
+            .as_posix()
+        )
+    except (OSError, ValueError) as exc:
+        raise IsolationUnavailableError(
+            f"Não consegui validar as dependências do módulo {target}: {exc}"
+        ) from exc
+
+    def safe_rel(value: str) -> str:
+        path = PurePosixPath(value)
+        if (
+            not value
+            or "\\" in value
+            or path.is_absolute()
+            or not path.parts
+            or ".." in path.parts
+        ):
+            raise IsolationUnavailableError(
+                f"Caminho inseguro em {dep_file}: {value!r}."
+            )
+        return path.as_posix()
+
     by_name: dict[str, list[str]] = {}
     for line in lines:
-        path, _, deps = line.partition(":")
-        if not path:
+        path, separator, deps = line.partition(":")
+        if not separator or not path.strip():
             continue
-        by_name[path.strip()] = deps.split()
-
-    def rel(p: Path) -> str:
-        try:
-            return str(p.relative_to(root))
-        except ValueError:
-            return str(p)
+        by_name[safe_rel(path.strip())] = [safe_rel(dep) for dep in deps.split()]
 
     ordered: list[Path] = []
     seen: set[str] = set()
@@ -168,9 +237,16 @@ def module_dependencies(root: Path, target: Path) -> list[Path]:
         seen.add(rel_path)
         for dep in by_name.get(rel_path, []):
             visit(dep)
-        ordered.append(root / rel_path)
+        candidate = (root / rel_path).resolve()
+        try:
+            candidate.relative_to(root.resolve())
+        except ValueError as exc:
+            raise IsolationUnavailableError(
+                f"Dependência fora de {root}: {rel_path!r}."
+            ) from exc
+        ordered.append(candidate)
 
-    visit(rel(target))
+    visit(safe_rel(target_rel))
     return ordered
 
 
@@ -184,14 +260,28 @@ def decompress_module(data: bytes, name: str) -> bytes:
         return decompress(data)
     except ImportError:
         pass
+    failures: list[str] = []
     for tool in ("zstd", "unzstd"):
         if shutil.which(tool) is None:
             continue
-        proc = subprocess.run(
-            [tool, "-d", "-c"], input=data, capture_output=True, timeout=60
-        )
+        try:
+            proc = subprocess.run(
+                [tool, "-d", "-c"],
+                input=data,
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            failures.append(f"{tool}: {exc}")
+            continue
         if proc.returncode == 0:
             return proc.stdout
+        failures.append(f"{tool}: exit {proc.returncode}")
+    if failures:
+        raise IsolationUnavailableError(
+            f"Falha a descomprimir o módulo do guest {name}: " + "; ".join(failures)
+        )
     raise IsolationUnavailableError(
         "Não consegui descomprimir o módulo do guest "
         f"({name}): falta o módulo 'compression.zstd' do Python 3.14+ ou o "
@@ -201,12 +291,10 @@ def decompress_module(data: bytes, name: str) -> bytes:
 
 
 def extract_modules_from_initrd(initrd: Path) -> list[tuple[str, bytes]]:
-    """Read the guest modules back out of an installed image's initrd.
+    """Extract safe module names and bytes from a newc initramfs.
 
-    Used to REBUILD the agent against a kernel whose host modules are gone
-    (real case: image 6.12.114 boots and speaks vsock, but /lib/modules for
-    that kernel no longer exists). The modules are copied verbatim — they
-    were proven working when the image booted.
+    Compatibility is NOT inferred here: callers must separately verify the
+    donor kernel, artefact digests and every module's vermagic.
     """
     out: list[tuple[str, bytes]] = []
     if not initrd.is_file():
@@ -215,68 +303,275 @@ def extract_modules_from_initrd(initrd: Path) -> list[tuple[str, bytes]]:
         raw = gzip.decompress(initrd.read_bytes())
     except (OSError, gzip.BadGzipFile):
         return out
+
+    def malformed(detail: str) -> IsolationUnavailableError:
+        return IsolationUnavailableError(f"Initramfs inválido em {initrd}: {detail}.")
+
     # Walk the newc archive: header fields are fixed-width hex; names are
     # NUL-terminated and padded to 4.
     pos = 0
+    trailer = False
     while pos + 110 <= len(raw):
-        if raw[pos:pos + 6] != b"070701":
-            break
-        fields = [
-            int(raw[pos + 6 + i * 8: pos + 6 + (i + 1) * 8], 16)
-            for i in range(13)
-        ]
+        if raw[pos : pos + 6] != b"070701":
+            raise malformed("cabeçalho newc em falta")
+        try:
+            fields = [
+                int(raw[pos + 6 + i * 8 : pos + 6 + (i + 1) * 8], 16) for i in range(13)
+            ]
+        except ValueError as exc:
+            raise malformed("cabeçalho newc não hexadecimal") from exc
         name_size, file_size = fields[11], fields[6]
         name_start = pos + 110
-        name = raw[name_start:name_start + name_size].split(b"\0", 1)[0]
-        data_start = name_start + name_size
-        data_start += (4 - (data_start % 4)) % 4
-        data = raw[data_start:data_start + file_size]
-        pos = data_start + file_size
-        pos += (4 - (pos % 4)) % 4
-        decoded = name.decode("utf-8", errors="replace")
+        name_end = name_start + name_size
+        if name_size < 1 or name_end > len(raw):
+            raise malformed("nome de entrada truncado")
+        name = raw[name_start:name_end]
+        if not name.endswith(b"\0") or b"\0" in name[:-1]:
+            raise malformed("nome de entrada sem terminação válida")
+        data_start = name_end + ((4 - (name_end % 4)) % 4)
+        data_end = data_start + file_size
+        if data_end > len(raw):
+            raise malformed("conteúdo de entrada truncado")
+        data = raw[data_start:data_end]
+        pos = data_end + ((4 - (data_end % 4)) % 4)
+        try:
+            decoded = name[:-1].decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise malformed("nome de entrada não é UTF-8") from exc
         if decoded == "TRAILER!!!":
+            trailer = True
             break
-        if decoded.startswith("modules/") and decoded != "modules":
-            out.append((decoded[len("modules/"):], data))
+        if decoded.startswith("modules/"):
+            module_name = decoded[len("modules/") :]
+            _validate_module_name(module_name)
+            out.append((module_name, data))
+    if not trailer:
+        raise malformed("TRAILER!!! em falta")
     return out
 
 
+def _module_vermagic(path: Path) -> str:
+    """Read vermagic with kmod, turning command failures into build errors."""
+    tool = shutil.which("modinfo")
+    if tool is None:
+        raise IsolationUnavailableError(
+            "Falta 'modinfo' para provar a compatibilidade dos módulos "
+            "vsock (vermagic). Instala kmod (ex.: sudo apt install kmod)."
+        )
+    try:
+        proc = subprocess.run(
+            [tool, "-F", "vermagic", str(path)],
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise IsolationUnavailableError(
+            f"Falha a executar modinfo para {path.name}: {exc}"
+        ) from exc
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()[:500]
+        raise IsolationUnavailableError(
+            f"modinfo rejeitou o módulo {path.name}: "
+            f"{detail or f'exit {proc.returncode}'}."
+        )
+    vermagic = proc.stdout.decode("utf-8", errors="replace").strip()
+    if not vermagic or "\n" in vermagic:
+        raise IsolationUnavailableError(
+            f"modinfo devolveu vermagic inválido para {path.name}."
+        )
+    return vermagic
 
-def _reuse_vsock_modules(base: Path) -> list[tuple[str, bytes]]:
-    """vsock modules from any installed image that contains them."""
+
+def _validate_vsock_modules(modules: list[tuple[str, bytes]], release: str) -> None:
+    """Require valid ELF modules of exactly the kernel being built."""
+    names = [name for name, _ in modules]
+    if f"{VSOCK_MODULE}.ko" not in names:
+        raise IsolationUnavailableError(
+            f"O conjunto não contém o módulo obrigatório {VSOCK_MODULE}.ko."
+        )
+    if len(names) != len(set(names)):
+        raise IsolationUnavailableError("Há módulos duplicados no initramfs.")
+    with tempfile.TemporaryDirectory(prefix="sandboxlab-vsock-verify-") as tmp:
+        for name, data in modules:
+            _validate_module_name(name)
+            if not data.startswith(b"\x7fELF"):
+                raise IsolationUnavailableError(
+                    f"O módulo {name} não é um objeto ELF válido."
+                )
+            path = Path(tmp) / name
+            path.write_bytes(data)
+            vermagic = _module_vermagic(path)
+            module_release = vermagic.split(None, 1)[0]
+            if module_release != release:
+                raise IsolationUnavailableError(
+                    f"Módulo {name} incompatível: vermagic é do kernel "
+                    f"'{module_release}', mas a imagem é '{release}'."
+                )
+
+
+def _read_image_manifest(image: Path, release: str) -> dict:
+    if image.name != release or image.is_symlink():
+        raise IsolationUnavailableError("Imagem de outro kernel ou insegura.")
+    try:
+        data = json.loads((image / "image.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise IsolationUnavailableError(
+            f"Manifesto inválido na imagem {image}: {exc}"
+        ) from exc
+    names = data.get("guest_modules")
+    status = data.get("vsock")
+    if (
+        data.get("version") != release
+        or status not in _VSOCK_STATUSES
+        or not isinstance(names, list)
+        or any(not isinstance(name, str) for name in names)
+    ):
+        raise IsolationUnavailableError(
+            f"Manifesto sem proveniência vsock válida em {image}."
+        )
+    if (
+        (status == "builtin" and names)
+        or (status == "module" and not names)
+        or (status == "unknown" and names)
+    ):
+        raise IsolationUnavailableError(f"Manifesto vsock incoerente em {image}.")
+    return data
+
+
+def _verify_image_sums(image: Path) -> None:
+    """Verify all listed artefacts and require both boot artefacts."""
+    sums = image / "SHA256SUMS"
+    try:
+        lines = sums.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise IsolationUnavailableError(f"Não consegui ler {sums}: {exc}") from exc
+    entries: dict[str, str] = {}
+    for line in lines:
+        digest, separator, name = line.partition("  ")
+        if (
+            not separator
+            or re.fullmatch(r"[0-9a-fA-F]{64}", digest) is None
+            or not name
+            or name in (".", "..")
+            or Path(name).name != name
+            or "/" in name
+            or "\\" in name
+            or name in entries
+        ):
+            raise IsolationUnavailableError(
+                f"Linha inválida ou insegura em {sums}: {line!r}."
+            )
+        entries[name] = digest.lower()
+    if not {"vmlinuz", "initrd.img"}.issubset(entries):
+        raise IsolationUnavailableError(f"{sums} não contém vmlinuz e initrd.img.")
+    for name, expected in entries.items():
+        artefact = image / name
+        if artefact.is_symlink() or not artefact.is_file():
+            raise IsolationUnavailableError(
+                f"Artefacto ausente ou inseguro: {artefact}."
+            )
+        if _sha256_file(artefact) != expected:
+            raise IsolationUnavailableError(
+                f"SHA-256 não corresponde ao artefacto {artefact}."
+            )
+
+
+def _verified_image_modules(image: Path, kernel: Path) -> list[tuple[str, bytes]]:
+    """Modules reusable only from the exact, integrity-checked kernel."""
+    release = kernel_version(kernel)
+    manifest = _read_image_manifest(image, release)
+    if manifest["vsock"] != "module":
+        raise IsolationUnavailableError(
+            f"A imagem {image} não declara suporte vsock modular."
+        )
+    _verify_image_sums(image)
+    if _sha256_file(kernel) != _sha256_file(image / "vmlinuz"):
+        raise IsolationUnavailableError(
+            f"O kernel {kernel} não é idêntico ao de {image}."
+        )
+    modules = extract_modules_from_initrd(image / "initrd.img")
+    if [name for name, _ in modules] != manifest["guest_modules"]:
+        raise IsolationUnavailableError(
+            f"Os módulos extraídos não correspondem ao manifesto de {image}."
+        )
+    _validate_vsock_modules(modules, release)
+    return modules
+
+
+def _reuse_vsock_modules(base: Path, kernel: Path) -> list[tuple[str, bytes]]:
+    """Reuse modules only from a verified image of this exact kernel."""
     if not base.is_dir():
         return []
+    release = kernel_version(kernel)
     for child in sorted(base.iterdir(), reverse=True):
-        initrd = child / "initrd.img"
-        if not initrd.is_file():
+        if not child.is_dir() or child.name != release:
             continue
-        modules = extract_modules_from_initrd(initrd)
-        if any("vsock" in name for name, _ in modules):
-            return modules
+        try:
+            return _verified_image_modules(child, kernel)
+        except (IsolationUnavailableError, OSError):
+            # An invalid donor is never a reason to try a different release.
+            continue
     return []
 
-def collect_vsock_modules(kernel: Path) -> list[tuple[str, bytes]]:
-    """Guest modules needed for vsock, as (file name, bytes) pairs.
 
-    Returns an empty list when the kernel has vsock built in. When the
-    kernel config cannot be read (a kernel that is not the host's own),
-    the support cannot be proven: the build continues and the manifest
-    records "vsock": "unknown" — the boot failure is then explicit in the
-    guest console instead of silent.
+def _installed_image_is_reusable(image: Path, kernel: Path, version: str) -> bool:
+    """Validate a current installed image before returning without writes.
+
+    In particular, this preserves --from-local for the existing 6.12.114
+    builtin image even when its separate .config is not in /boot. No new
+    manifest is written and an unknown status is never accepted.
     """
-    if kernel_has_vsock_builtin(kernel):
+    release = kernel_version(kernel)
+    if version != release:
+        return False
+    try:
+        manifest = _read_image_manifest(image, release)
+        _verify_image_sums(image)
+        if _sha256_file(kernel) != _sha256_file(image / "vmlinuz"):
+            return False
+        if manifest["vsock"] == "module":
+            _verified_image_modules(image, kernel)
+            return True
+        if manifest["vsock"] != "builtin":
+            return False
+        # If a config IS available, never trust a contradictory old label.
+        config = kernel_config_values(kernel)
+        return not config or config.get("CONFIG_VIRTIO_VSOCKETS") == "y"
+    except (IsolationUnavailableError, OSError):
+        return False
+
+
+def collect_vsock_modules(kernel: Path) -> list[tuple[str, bytes]]:
+    """Return verified guest modules; empty means PROVEN builtin only.
+
+    Missing/unreadable config is an explicit unknown state and fails closed.
+    """
+    release = kernel_version(kernel)
+    option = kernel_option(kernel, "CONFIG_VIRTIO_VSOCKETS")
+    if option == "y":
         return []
+    if option != "m":
+        state = (
+            "desconhecido: não foi possível provar CONFIG_VIRTIO_VSOCKETS=y ou =m"
+            if option is None
+            else f"indisponível: CONFIG_VIRTIO_VSOCKETS={option!r}"
+        )
+        raise IsolationUnavailableError(
+            f"Suporte virtio-vsock do kernel '{release}' {state}. "
+            "Fornece o .config correto com SANDBOXLAB_VM_KERNEL_CONFIG ou "
+            "usa um kernel com CONFIG_VIRTIO_VSOCKETS=y. A imagem não foi "
+            "instalada."
+        )
+
     root = modules_root(kernel)
     module = find_module(root, VSOCK_MODULE)
     if module is None:
-        if kernel_config_path(kernel) is None:
-            return []  # cannot prove anything: the boot will tell us
         raise IsolationUnavailableError(
-            f"O kernel '{kernel_version(kernel)}' não tem suporte de "
-            "virtio-vsock (CONFIG_VIRTIO_VSOCKETS=m mas o módulo "
-            f"'{VSOCK_MODULE}.ko' não está em {root}).\n"
+            f"O kernel '{release}' declara CONFIG_VIRTIO_VSOCKETS=m, mas o "
+            f"módulo obrigatório '{VSOCK_MODULE}.ko' não está em {root}.\n"
             "Resolves assim:\n"
-            f"  sudo apt install linux-modules-extra-$(uname -r)   # módulos\n"
+            "  sudo apt install linux-modules-extra-$(uname -r)\n"
             "  # ou usa um kernel com CONFIG_VIRTIO_VSOCKETS=y:\n"
             "  SANDBOXLAB_VM_KERNEL=/caminho/vmlinuz sandboxlab vm install "
             "--from-local"
@@ -293,32 +588,57 @@ def collect_vsock_modules(kernel: Path) -> list[tuple[str, bytes]]:
                 f"Não consegui ler o módulo do guest {path}: {exc}"
             ) from exc
         raw = decompress_module(data, path.name)
-        name = path.name[:-4] if path.name.endswith(".zst") else path.name
+        name = path.name.removesuffix(".zst")
         out.append((name, raw))
+    _validate_vsock_modules(out, release)
     return out
 
 
 def _compile(src: Path, out: Path) -> None:
-    proc = subprocess.run(
-        ["gcc", "-static", "-O2", "-Wall", "-o", str(out), str(src)],
-        capture_output=True, timeout=120,
-    )
+    try:
+        proc = subprocess.run(
+            ["gcc", "-static", "-O2", "-Wall", "-o", str(out), str(src)],
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise IsolationUnavailableError(
+            f"Falha a executar gcc para compilar {src.name}: {exc}"
+        ) from exc
     if proc.returncode != 0:
         raise IsolationUnavailableError(
             f"Falha a compilar {src.name}:\n"
             + proc.stderr.decode("utf-8", errors="replace")[:500]
+        )
+    if not out.is_file() or out.stat().st_size == 0:
+        raise IsolationUnavailableError(
+            f"gcc terminou sem produzir o executável esperado: {out}."
         )
 
 
 def _cpio_header(ino: int, mode: int, size: int, name_len: int) -> bytes:
     """newc (SVR4) ASCII header: magic/ino/mode/uid/gid/nlink/mtime/
     filesize/devmajor/devminor/rdevmajor/rdevminor/namesize/checksum."""
+
     def f(v: int) -> bytes:
         return f"{v:08X}".encode("ascii")
+
     return (
         b"070701"
-        + f(ino) + f(mode) + f(0) + f(0) + f(1) + f(0)
-        + f(size) + f(0) + f(0) + f(0) + f(0) + f(name_len) + f(0)
+        + f(ino)
+        + f(mode)
+        + f(0)
+        + f(0)
+        + f(1)
+        + f(0)
+        + f(size)
+        + f(0)
+        + f(0)
+        + f(0)
+        + f(0)
+        + f(name_len)
+        + f(0)
     )
 
 
@@ -343,8 +663,10 @@ def _init_script(module_names: list[str]) -> str:
         "/bin/busybox mount -t tmpfs -o nosuid,nodev tmpfs /tmp 2>/dev/null",
         "/bin/busybox mount -t tmpfs -o nosuid,nodev tmpfs /work 2>/dev/null",
         "/bin/busybox mount -t tmpfs -o nosuid,nodev tmpfs /sandbox 2>/dev/null",
-        "if [ -b /dev/vda ]; then "
-        "/bin/busybox mount -t vfat -o ro /dev/vda /inputs 2>/dev/null; fi",
+        (
+            "if [ -b /dev/vda ]; then "
+            "/bin/busybox mount -t vfat -o ro /dev/vda /inputs 2>/dev/null; fi"
+        ),
     ]
     for name in module_names:
         lines.append(
@@ -378,7 +700,9 @@ def build_initramfs(
 ) -> bytes:
     """Gzipped newc cpio: init script, agent, busybox (+ guest modules)."""
     modules = modules or []
-    module_names = [name for name, _ in modules]
+    module_names = [_validate_module_name(name) for name, _ in modules]
+    if len(module_names) != len(set(module_names)):
+        raise IsolationUnavailableError("Há módulos duplicados no initramfs.")
     out = io.BytesIO()
     ino = 100
     # Directories first: the kernel's initramfs unpacker does not create
@@ -417,8 +741,7 @@ def build_local_image(
     busybox = shutil.which("busybox")
     if busybox is None:
         raise IsolationUnavailableError(
-            "Falta o busybox (estático). Instala com: "
-            "sudo apt install busybox-static"
+            "Falta o busybox (estático). Instala com: sudo apt install busybox-static"
         )
     if kernel is None:
         kernel = host_kernel()
@@ -429,48 +752,57 @@ def build_local_image(
             "  sudo chmod a+r /boot/vmlinuz-$(uname -r)\n"
             "ou aponta SANDBOXLAB_VM_KERNEL para uma cópia legível."
         )
-    # The guest MUST be able to speak vsock (D24) — fail closed otherwise.
-    try:
-        guest_modules = collect_vsock_modules(kernel)
-    except IsolationUnavailableError:
-        # Host modules missing (Ubuntu linux-modules-extra not installed):
-        # REUSE the modules from an installed image that already boots and
-        # speaks vsock — proven working, no system packages needed.
-        guest_modules = _reuse_vsock_modules(vm_dir())
-        if guest_modules:
-            print(
-                "SandboxLab: módulos vsock do kernel do anfitrião "
-                "indisponíveis — a reutilizar os de uma imagem instalada "
-                "que já arranca (D48)."
-            )
-        else:
-            raise
 
     src_dir = Path(__file__).parent
-    version = version or kernel_version(kernel)
+    version = _validate_version(version or kernel_version(kernel))
     dest_base = dest_base or vm_dir()
     dest = dest_base / version
-    dest.mkdir(parents=True, exist_ok=True)
 
-    # Staleness: an image built from an OLDER agent/init silently lacks
-    # the newest guest fixes (real case: /tmp/work was not created).
-    # Rebuild whenever the sources are newer than the installed initrd.
+    # A current installed image needs no compiler output and, importantly,
+    # must not be rebuilt merely because its separate config is unavailable.
+    # Integrity and the recorded known support are still checked first.
     installed_initrd = dest / "initrd.img"
     if installed_initrd.is_file():
         newest_src = max(
             (src_dir / "agent.c").stat().st_mtime,
             (src_dir / "init.c").stat().st_mtime,
         )
-        if newest_src <= installed_initrd.stat().st_mtime:
-            return dest  # up to date
-        # else: fall through and rebuild the stale image
+        if (
+            newest_src <= installed_initrd.stat().st_mtime
+            and _installed_image_is_reusable(dest, kernel, version)
+        ):
+            return dest
 
-    tmp = Path(os.environ.get("SANDBOXLAB_VM_STAGE", "/tmp")) / (
-        f"sandboxlab-vm-build-{os.getpid()}"
-    )
-    tmp.mkdir(parents=True)
+    # A new installation only concludes with builtin support proven by the
+    # config or with modules whose kernel identity and vermagic are proven.
+    vsock = "builtin" if kernel_has_vsock_builtin(kernel) else "module"
     try:
-        _compile(src_dir / "init.c", tmp / "init")   # sanity: compiles
+        guest_modules = collect_vsock_modules(kernel)
+    except IsolationUnavailableError as exc:
+        guest_modules = _reuse_vsock_modules(dest_base, kernel)
+        if not guest_modules:
+            raise IsolationUnavailableError(
+                exc.message
+                + "\nTambém não encontrei uma imagem dadora íntegra do mesmo "
+                "kernel, com SHA-256 e vermagic compatíveis."
+            ) from exc
+        vsock = "module"
+        print(
+            "SandboxLab: a reutilizar módulos vsock verificados da imagem "
+            f"instalada do mesmo kernel '{kernel_version(kernel)}'."
+        )
+
+    # Do not even create the destination until required vsock support is
+    # demonstrable. Staging is unique and removed on every failure path.
+    dest.mkdir(parents=True, exist_ok=True)
+    tmp = Path(
+        tempfile.mkdtemp(
+            prefix="sandboxlab-vm-build-",
+            dir=os.environ.get("SANDBOXLAB_VM_STAGE", "/tmp"),
+        )
+    )
+    try:
+        _compile(src_dir / "init.c", tmp / "init")  # sanity: compiles
         _compile(src_dir / "agent.c", tmp / "agent")
         shutil.copy2(busybox, tmp / "busybox")
         # Reusing a kernel that IS the installed one (SANDBOXLAB_VM_KERNEL
@@ -488,14 +820,32 @@ def build_local_image(
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    _write_manifest(dest, version, guest_modules)
+    _write_manifest(dest, version, guest_modules, vsock)
     return dest
 
 
 def _write_manifest(
-    dest: Path, version: str, modules: list[tuple[str, bytes]] | None = None
+    dest: Path,
+    version: str,
+    modules: list[tuple[str, bytes]] | None = None,
+    vsock: str | None = None,
 ) -> None:
     modules = modules or []
+    _validate_version(version)
+    names = [_validate_module_name(name) for name, _ in modules]
+    # An omitted status is deliberately conservative: an empty module list
+    # is unknown, never implicit proof of builtin support.
+    vsock = vsock or ("module" if modules else "unknown")
+    if vsock not in _VSOCK_STATUSES:
+        raise IsolationUnavailableError(f"Estado vsock inválido: {vsock!r}.")
+    if (
+        (vsock == "builtin" and modules)
+        or (vsock == "module" and not modules)
+        or (vsock == "unknown" and modules)
+    ):
+        raise IsolationUnavailableError(
+            f"Estado vsock '{vsock}' incoerente com os módulos {names}."
+        )
     (dest / "image.json").write_text(
         json.dumps(
             {
@@ -504,8 +854,8 @@ def _write_manifest(
                 if os.access("/dev/kvm", os.R_OK | os.W_OK)
                 else ("whpx" if platform.system() == "Windows" else "none"),
                 "layout": "initramfs+host-kernel (sem rootfs Alpine; D23)",
-                "vsock": "builtin" if not modules else "module",
-                "guest_modules": [name for name, _ in modules],
+                "vsock": vsock,
+                "guest_modules": names,
             },
             indent=2,
         ),
@@ -515,6 +865,5 @@ def _write_manifest(
     for f in sorted(dest.iterdir()):
         if f.name in ("image.json", "SHA256SUMS"):
             continue
-        h = hashlib.sha256(f.read_bytes()).hexdigest()
-        lines.append(f"{h}  {f.name}")
+        lines.append(f"{_sha256_file(f)}  {f.name}")
     (dest / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")

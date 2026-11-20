@@ -7,15 +7,15 @@ clients over this function; the core never imports GUI code.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
+from .. import probe
+from ..backends import select_backend
+from ..profiles.loader import get_profile
 from . import config
 from .errors import InternalError, InvalidRequestError, IsolationUnavailableError
 from .models import Report, ReportIsolation, ReportRequest, RunRequest
-from ..profiles.loader import get_profile
-from .. import probe
-from ..backends import select_backend
 
 _MAX_CPU_PERCENT = 95
 _MAX_MEMORY_FRACTION = 0.75
@@ -45,6 +45,10 @@ def _validate_request(req: RunRequest) -> None:
     binary = req.binary
     if ".." in binary.parts:
         raise InvalidRequestError("O caminho do programa não pode conter '..'")
+    # This check must happen before resolve: resolving first erases the very
+    # symlink that the request policy refuses.
+    if binary.is_symlink():
+        raise InvalidRequestError("Ligações simbólicas não são permitidas.")
     try:
         binary = binary.resolve(strict=True)
     except (OSError, RuntimeError) as exc:
@@ -52,7 +56,7 @@ def _validate_request(req: RunRequest) -> None:
             f"O programa '{req.binary}' não existe ou não é legível."
         ) from exc
     if binary.is_symlink():
-        # resolve(strict=True) already resolved symlinks; this is defensive.
+        # Defensive against a filesystem race after the pre-resolve check.
         raise InvalidRequestError("Ligações simbólicas não são permitidas.")
     if binary.is_dir():
         # A bundle: the whole folder is staged and `entrypoint` says what
@@ -62,13 +66,23 @@ def _validate_request(req: RunRequest) -> None:
         entry = detect_entrypoint(binary, req.entrypoint)
         req.binary = binary
         req.entrypoint = str(entry)
-        return
-    if not binary.is_file():
-        raise InvalidRequestError(f"'{req.binary}' não é um ficheiro.")
-    req.binary = binary
+        # Do not return: bundles continue through the same input, limit and
+        # root validation as a single-file program.
+    else:
+        if not binary.is_file():
+            raise InvalidRequestError(f"'{req.binary}' não é um ficheiro.")
+        req.binary = binary
 
     for f in req.input_files:
-        p = Path(f).resolve(strict=False)
+        p = Path(f)
+        if p.is_symlink():
+            raise InvalidRequestError(
+                "Ligações simbólicas não são permitidas nos ficheiros de entrada."
+            )
+        try:
+            p = p.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise InvalidRequestError(f"Ficheiro de entrada '{f}' não existe.") from exc
         if not p.is_file():
             raise InvalidRequestError(f"Ficheiro de entrada '{f}' não existe.")
 
@@ -100,9 +114,7 @@ def _validate_writable_paths(req: RunRequest) -> RunRequest:
                 f"Área gravável '{raw}' não existe: {exc}"
             ) from exc
         if not p.is_dir():
-            raise InvalidRequestError(
-                f"Área gravável '{raw}' tem de ser um diretório."
-            )
+            raise InvalidRequestError(f"Área gravável '{raw}' tem de ser um diretório.")
         if p == Path("/") or p == home:
             raise InvalidRequestError(
                 f"Área gravável '{raw}' é recusada: não pode ser '/' nem a "
@@ -169,7 +181,7 @@ def run(
         raise InvalidRequestError(str(exc)) from exc
 
     run_id = run_id or uuid.uuid4().hex[:12]
-    started = datetime.now(timezone.utc).isoformat()
+    started = datetime.now(UTC).isoformat()
 
     # A run registered by the API/MCP can be cancelled from outside
     # (D41); the GUI brings its own event.
@@ -183,8 +195,14 @@ def run(
     _validate_request(req)
 
     profile_name = req.profile or settings.default_profile
-    profile = get_profile(
-        profile_name, allow_weak_isolation=req.allow_weak_isolation
+    profile = get_profile(profile_name, allow_weak_isolation=req.allow_weak_isolation)
+    # Every backend receives the effective profile. Settings already include
+    # CLI/API/MCP overrides: they can tighten output, never exceed the
+    # profile's own cap.
+    profile = profile.model_copy(
+        update={
+            "max_output_bytes": min(profile.max_output_bytes, settings.max_output_bytes)
+        }
     )
 
     # Adaptive defaults from profile + machine. A timeout explicitly
@@ -197,11 +215,7 @@ def run(
     # §9: writable areas come from the request or, by default, the profile.
     if not req.fs_writable_paths:
         req = req.model_copy(
-            update={
-                "fs_writable_paths": [
-                    Path(p) for p in profile.fs_writable_paths
-                ]
-            }
+            update={"fs_writable_paths": [Path(p) for p in profile.fs_writable_paths]}
         )
     req = _validate_writable_paths(req)
 
@@ -216,6 +230,10 @@ def run(
         )
 
     req = _apply_adaptive_limits(req, caps, profile)
+    # Adaptive/profile defaults did not exist when the first settings clamp
+    # ran. Clamp again so memory_mb=None cannot bypass max_memory_mb (in
+    # particular the per-run settings_overrides supplied by MCP/API).
+    req = _apply_settings(req, settings)
 
     report = Report(
         run_id=run_id,
@@ -223,9 +241,7 @@ def run(
         request=ReportRequest(
             binary=str(req.binary), args=list(req.args), profile=profile.name
         ),
-        isolation=ReportIsolation(
-            level=backend.isolation_level, backend=backend.name
-        ),
+        isolation=ReportIsolation(level=backend.isolation_level, backend=backend.name),
     )
 
     # Steps 5-13 are executed by the backend pipeline.

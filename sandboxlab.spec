@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for SandboxLab (spec fase 8).
+r"""PyInstaller spec for SandboxLab (spec fase 8).
 
 Build (Linux):
     .venv/bin/pip install pyinstaller
@@ -15,7 +15,11 @@ a = Analysis(
     ["src/sandboxlab/__main__.py"],
     pathex=["src"],
     binaries=[],
-    datas=[("src/sandboxlab/profiles/builtin", "sandboxlab/profiles/builtin")],
+    datas=[
+        ("src/sandboxlab/profiles/builtin", "sandboxlab/profiles/builtin"),
+        ("src/sandboxlab/vm/agent.c", "sandboxlab/vm"),
+        ("src/sandboxlab/vm/init.c", "sandboxlab/vm"),
+    ],
     hiddenimports=[
         "uvicorn.logging",
         "uvicorn.loops.auto",

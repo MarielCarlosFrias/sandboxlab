@@ -20,7 +20,6 @@ from sandboxlab.core.bundle import (
 )
 from sandboxlab.core.errors import InvalidRequestError
 
-
 # --- entry point detection ------------------------------------------------
 
 
@@ -77,6 +76,40 @@ def test_detect_entrypoint_single_executable(tmp_path):
     assert detect_entrypoint(root) == Path("unico")
 
 
+@pytest.mark.parametrize("name", ["jogo", "run.sh", "unico"])
+def test_detect_entrypoint_automatic_refuses_symlinks(tmp_path, name):
+    root = _bundle(tmp_path)
+    external = tmp_path / "external"
+    external.write_text("script")
+    mode = 0o755 if name == "unico" else 0o600
+    external.chmod(mode)
+    (root / name).symlink_to(external)
+
+    with pytest.raises(InvalidRequestError):
+        detect_entrypoint(root)
+    assert external.stat().st_mode & 0o777 == mode
+
+
+def test_detect_entrypoint_explicit_refuses_even_an_internal_symlink(tmp_path):
+    root = _bundle(tmp_path)
+    (root / "real.sh").write_text("script")
+    (root / "run.sh").symlink_to("real.sh")
+
+    with pytest.raises(InvalidRequestError):
+        detect_entrypoint(root, "run.sh")
+
+
+def test_detect_entrypoint_refuses_a_symlinked_parent_directory(tmp_path):
+    root = _bundle(tmp_path)
+    real = root / "real"
+    real.mkdir()
+    (real / "run.sh").write_text("script")
+    (root / "bin").symlink_to(real, target_is_directory=True)
+
+    with pytest.raises(InvalidRequestError):
+        detect_entrypoint(root, "bin/run.sh")
+
+
 def test_detect_entrypoint_ambiguous(tmp_path):
     root = _bundle(tmp_path)
     (root / "a").write_text("x")
@@ -106,10 +139,27 @@ def test_stage_bundle_keeps_symlinks(tmp_path):
     dest = tmp_path / "sandbox"
     dest.mkdir()
     stage_bundle(root, dest, Path("jogo"))
-    # The symlink is kept, but inside the sandbox it points at the
-    # sandbox's own /etc — never at the host.
+    # Non-entrypoint symlinks are copied as links, never dereferenced.
     link = dest / "jogo" / "atalho"
     assert link.is_symlink()
+
+
+def test_stage_bundle_refuses_symlink_entry_without_touching_external_mode(
+    tmp_path,
+):
+    """Regression: the backend's next chmod must never reach the host file."""
+    root = _bundle(tmp_path)
+    external = tmp_path / "external.sh"
+    external.write_text("script")
+    external.chmod(0o600)
+    (root / "run.sh").symlink_to(external)
+    dest = tmp_path / "sandbox"
+    dest.mkdir()
+
+    with pytest.raises(InvalidRequestError):
+        stage_bundle(root, dest, Path("run.sh"))
+
+    assert external.stat().st_mode & 0o777 == 0o600
 
 
 def test_check_bundle_size_refuses_huge_bundles(tmp_path):
@@ -141,8 +191,10 @@ def test_bundle_argv_and_chdir(tmp_path):
     (root / "jogo").write_text("#!/bin/sh\n")
     req = RunRequest(binary=root, entrypoint="jogo")
     ctx = RunContext(
-        run_id="t", workdir=tmp_path,
-        sandbox_dir=tmp_path / "in", writable_dir=tmp_path / "work",
+        run_id="t",
+        workdir=tmp_path,
+        sandbox_dir=tmp_path / "in",
+        writable_dir=tmp_path / "work",
     )
     ctx.extra["chdir"] = "/work/jogo"
     ctx.extra["program_argv"] = program_argv("shell", req, "/work/jogo/jogo")
@@ -179,9 +231,7 @@ def test_run_can_be_cancelled(tmp_path, monkeypatch):
 
     threading.Thread(target=cancel_soon, daemon=True).start()
     t0 = time.monotonic()
-    report = core_run(
-        RunRequest(binary=prog, timeout_s=30, cancel_event=event)
-    )
+    report = core_run(RunRequest(binary=prog, timeout_s=30, cancel_event=event))
     elapsed = time.monotonic() - t0
     assert elapsed < 20, "o cancelamento demorou demasiado"
     assert any("cancelada" in w for w in report.warnings), report.warnings
@@ -200,17 +250,17 @@ def test_bundle_runs_with_a_setuid_bwrap(tmp_path, monkeypatch):
 
     monkeypatch.setattr(store, "runs_dir", lambda: tmp_path / "runs")
     root = _bundle(tmp_path)
-    (root / "jogo").write_text('#!/bin/sh\ncat lib/data.txt\n')
+    (root / "jogo").write_text("#!/bin/sh\ncat lib/data.txt\n")
     (root / "jogo").chmod(0o755)
 
     caps = Capabilities(
-        platform="linux", bwrap=True, bwrap_works=True,
-        overlay_works=False,                 # setuid bwrap: no --overlay-src
-        overlay_works_unprivileged=True,     # the private copy works
+        platform="linux",
+        bwrap=True,
+        bwrap_works=True,
+        overlay_works=False,  # setuid bwrap: no --overlay-src
+        overlay_works_unprivileged=True,  # the private copy works
     )
-    monkeypatch.setattr(
-        engine.probe, "get_capabilities", lambda refresh=False: caps
-    )
+    monkeypatch.setattr(engine.probe, "get_capabilities", lambda refresh=False: caps)
     report = engine.run(RunRequest(binary=root, entrypoint="jogo"))
     assert report.result.exit_code == 0, report.output.stderr
     assert "dados" in report.output.stdout
@@ -231,7 +281,7 @@ def test_bundle_falls_back_to_copy_when_overlay_is_refused(tmp_path, monkeypatch
 
     monkeypatch.setattr(store, "runs_dir", lambda: tmp_path / "runs")
     root = _bundle(tmp_path)
-    (root / "jogo").write_text('#!/bin/sh\ncat lib/data.txt\n')
+    (root / "jogo").write_text("#!/bin/sh\ncat lib/data.txt\n")
     (root / "jogo").chmod(0o755)
 
     # A bwrap that refuses the overlay (like the setuid one).
@@ -240,32 +290,26 @@ def test_bundle_falls_back_to_copy_when_overlay_is_refused(tmp_path, monkeypatch
     fake = fake_dir / "bwrap"
     fake.write_text(
         "#!/bin/sh\n"
-        "for a in \"$@\"; do\n"
-        "  if [ \"$a\" = \"--overlay-src\" ]; then\n"
+        'for a in "$@"; do\n'
+        '  if [ "$a" = "--overlay-src" ]; then\n'
         "    echo 'bwrap: The --overlay-src option is not permitted in "
         "setuid mode.' >&2\n"
         "    exit 1\n"
         "  fi\n"
         "done\n"
-        "exec /usr/bin/bwrap \"$@\"\n"
+        'exec /usr/bin/bwrap "$@"\n'
     )
     fake.chmod(0o755)
-    monkeypatch.setenv(
-        "PATH", f"{fake_dir}{os.pathsep}{os.environ.get('PATH', '')}"
-    )
+    monkeypatch.setenv("PATH", f"{fake_dir}{os.pathsep}{os.environ.get('PATH', '')}")
 
     caps = Capabilities(
         platform="linux", bwrap=True, bwrap_works=True, overlay_works=True
     )
-    monkeypatch.setattr(
-        engine.probe, "get_capabilities", lambda refresh=False: caps
-    )
+    monkeypatch.setattr(engine.probe, "get_capabilities", lambda refresh=False: caps)
     report = engine.run(RunRequest(binary=root, entrypoint="jogo"))
     assert report.result.exit_code == 0, report.output.stderr
     assert "dados" in report.output.stdout
-    assert any("overlay" in n for n in report.isolation.notes), (
-        report.isolation.notes
-    )
+    assert any("overlay" in n for n in report.isolation.notes), report.isolation.notes
     assert shutil.which("bwrap")  # sanity
 
 
@@ -277,9 +321,7 @@ def test_bundle_runs_end_to_end(tmp_path, monkeypatch):
 
     monkeypatch.setattr(store, "runs_dir", lambda: tmp_path / "runs")
     root = _bundle(tmp_path)
-    (root / "jogo").write_text(
-        '#!/bin/sh\ncat lib/data.txt\necho "fim"\n'
-    )
+    (root / "jogo").write_text('#!/bin/sh\ncat lib/data.txt\necho "fim"\n')
     (root / "jogo").chmod(0o755)
     report = core_run(RunRequest(binary=root, entrypoint="jogo"))
     assert report.result.exit_code == 0

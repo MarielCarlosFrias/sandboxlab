@@ -1,7 +1,5 @@
 """Unit tests for the bwrap inner layer (spec §8.3.1, §8.3.3, §8.3.2)."""
 
-from pathlib import Path
-
 import pytest
 
 from sandboxlab.backends.base import RunContext
@@ -33,7 +31,9 @@ def _req(tmp_path, name="prog", network=None) -> RunRequest:
 
 
 def test_minimal_root_recipe(tmp_path):
-    cmd = build_bwrap_command(_req(tmp_path), _ctx(tmp_path), Profile(name="strict"), 42)
+    cmd = build_bwrap_command(
+        _req(tmp_path), _ctx(tmp_path), Profile(name="strict"), 42
+    )
     joined = " ".join(cmd)
     # never a full read-only root bind; the user's home is never exposed
     assert "--ro-bind / /" not in joined
@@ -41,8 +41,14 @@ def test_minimal_root_recipe(tmp_path):
     assert "--ro-bind /usr /usr" in joined
     assert "--clearenv" in joined
     assert "--cap-drop ALL" in joined
-    for flag in ("--unshare-all", "--die-with-parent", "--new-session",
-                 "--unshare-net", "--proc /proc", "--dev /dev"):
+    for flag in (
+        "--unshare-all",
+        "--die-with-parent",
+        "--new-session",
+        "--unshare-net",
+        "--proc /proc",
+        "--dev /dev",
+    ):
         assert flag in joined, f"{flag} em falta"
 
 
@@ -59,22 +65,24 @@ def test_symlinks_only_for_existing_targets(tmp_path, monkeypatch):
     monkeypatch.setattr(bw, "Path", FakePath)
     cmd = build_bwrap_command(_req(tmp_path), _ctx(tmp_path), Profile(name="strict"), 1)
     assert "usr/bin" in cmd and "usr/lib" in cmd
-    assert "usr/sbin" not in cmd      # does not exist on this fake host
+    assert "usr/sbin" not in cmd  # does not exist on this fake host
     assert "usr/lib64" not in cmd
 
 
 def test_env_cleared_and_whitelisted(tmp_path):
     cmd = build_bwrap_command(_req(tmp_path), _ctx(tmp_path), Profile(name="strict"), 3)
-    sets = cmd[cmd.index("--clearenv"):]
+    sets = cmd[cmd.index("--clearenv") :]
     assert "--setenv" in sets
     assert "PATH" in sets and "/usr/bin:/bin" in sets
     assert "HOME" in sets and "/tmp" in sets
 
 
 def test_status_fd_next_to_bwrap(tmp_path):
-    cmd = build_bwrap_command(_req(tmp_path), _ctx(tmp_path), Profile(name="strict"), 77)
+    cmd = build_bwrap_command(
+        _req(tmp_path), _ctx(tmp_path), Profile(name="strict"), 77
+    )
     b = cmd.index("bwrap")
-    assert cmd[b + 1: b + 3] == ["--json-status-fd", "77"]
+    assert cmd[b + 1 : b + 3] == ["--json-status-fd", "77"]
 
 
 def test_prlimit_layer_inside_bwrap(tmp_path):
@@ -93,10 +101,13 @@ def test_prlimit_layer_inside_bwrap(tmp_path):
 def test_network_allowed_keeps_net(tmp_path):
     req = _req(tmp_path).model_copy(update={"network": NetworkMode.ALLOW})
     cmd = build_bwrap_command(
-        req, _ctx(tmp_path),
-        Profile(name="lenient", network=NetworkMode.ALLOW), 5,
+        req,
+        _ctx(tmp_path),
+        Profile(name="lenient", network=NetworkMode.ALLOW),
+        5,
     )
     assert "--unshare-net" not in cmd
+    assert "--share-net" in cmd
 
 
 # --- §8.3.3: program type detection ---------------------------------------
@@ -131,7 +142,7 @@ def test_unknown_type_refused(tmp_path):
 def test_program_argv_python_uses_system_python(tmp_path):
     req = _req(tmp_path, name="ola.py")
     argv = program_argv("python", req)
-    assert argv[0] == "/usr/bin/python3"   # never sys.executable (§8.3.3)
+    assert argv[0] == "/usr/bin/python3"  # never sys.executable (§8.3.3)
     assert argv[1] == "/sandbox/ola.py"
 
 

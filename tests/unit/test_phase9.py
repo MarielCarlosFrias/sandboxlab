@@ -1,7 +1,5 @@
 """Unit tests: syscall observation (fase 8 t2) + microVM backend (fase 9)."""
 
-from pathlib import Path
-
 import pytest
 
 from sandboxlab.backends.base import RunContext
@@ -13,7 +11,6 @@ from sandboxlab.backends.qemu_vm import (
 )
 from sandboxlab.core.models import Capabilities, Profile, RunRequest
 from sandboxlab.monitor.syscalls import parse_failed_syscalls, syscall_trace_set
-
 
 # --- syscall observation -----------------------------------------------------
 
@@ -33,9 +30,9 @@ def test_parse_failed_syscalls_filters_and_aggregates():
     blocked = parse_failed_syscalls(STRACE_SAMPLE)
     joined = "; ".join(blocked)
     assert "ptrace" in joined and "mount" in joined
-    assert "bpf (ENOSYS) ×2" in joined          # aggregated with count
-    assert "execve" not in joined               # succeeded → not listed
-    assert "ENOENT" not in joined               # normal failure → excluded
+    assert "bpf (ENOSYS) ×2" in joined  # aggregated with count
+    assert "execve" not in joined  # succeeded → not listed
+    assert "ENOENT" not in joined  # normal failure → excluded
 
 
 def test_trace_set_grows_with_monitor_syscalls():
@@ -49,8 +46,10 @@ def _ctx(tmp_path) -> RunContext:
     (tmp_path / "input").mkdir(exist_ok=True)
     (tmp_path / "work").mkdir(exist_ok=True)
     ctx = RunContext(
-        run_id="t1", workdir=tmp_path,
-        sandbox_dir=tmp_path / "input", writable_dir=tmp_path / "work",
+        run_id="t1",
+        workdir=tmp_path,
+        sandbox_dir=tmp_path / "input",
+        writable_dir=tmp_path / "work",
     )
     ctx.extra["program_argv"] = ["/sandbox/prog"]
     return ctx
@@ -76,8 +75,11 @@ def test_argv_trace_set_follows_profile(tmp_path):
     assert "connect" in e and "ptrace" not in e
 
     argv_full, _ = build_argv(
-        _req(tmp_path), _ctx(tmp_path),
-        Profile(name="paranoico", monitor_syscalls=True), caps, 5,
+        _req(tmp_path),
+        _ctx(tmp_path),
+        Profile(name="paranoico", monitor_syscalls=True),
+        caps,
+        5,
     )
     e2 = argv_full[argv_full.index("-e") + 1]
     assert "ptrace" in e2 and "unshare" in e2
@@ -88,12 +90,17 @@ def test_argv_trace_set_follows_profile(tmp_path):
 
 
 def test_qemu_command_microvm_kvm(tmp_path):
-    caps = Capabilities(platform="linux", vm_accel="kvm", cpu_count=4,
-                        ram_total_mb=8000)
+    caps = Capabilities(
+        platform="linux", vm_accel="kvm", cpu_count=4, ram_total_mb=8000
+    )
     img = tmp_path
     cmd = build_qemu_command(
-        _req(tmp_path, memory_mb=256), _ctx(tmp_path),
-        Profile(name="vm-paranoico"), caps, img, 42,
+        _req(tmp_path, memory_mb=256),
+        _ctx(tmp_path),
+        Profile(name="vm-paranoico"),
+        caps,
+        img,
+        42,
     )
     joined = " ".join(cmd)
     assert "-machine microvm,accel=kvm" in joined
@@ -105,7 +112,7 @@ def test_qemu_command_microvm_kvm(tmp_path):
     # initramfs-only layout (D23): no rootfs drive, boot straight to /init
     assert "rootfs.img" not in joined
     assert "rdinit=/init" in joined
-    assert "-drive" not in joined          # sem disco de entradas (vsock)
+    assert "-drive" not in joined  # sem disco de entradas (vsock)
     # the initramfs of a locally built image is initrd.img (not "initrd")
     assert str(tmp_path / "initrd.img") in joined
 
@@ -113,8 +120,12 @@ def test_qemu_command_microvm_kvm(tmp_path):
 def test_qemu_command_q35_whpx(tmp_path):
     caps = Capabilities(platform="win32", vm_accel="whpx", cpu_count=2)
     cmd = build_qemu_command(
-        _req(tmp_path, memory_mb=256), _ctx(tmp_path), Profile(name="vm-paranoico"),
-        caps, tmp_path, 7,
+        _req(tmp_path, memory_mb=256),
+        _ctx(tmp_path),
+        Profile(name="vm-paranoico"),
+        caps,
+        tmp_path,
+        7,
     )
     joined = " ".join(cmd)
     assert "-machine q35" in joined and "-accel whpx" in joined
@@ -128,8 +139,14 @@ def test_qemu_command_input_disk_and_console(tmp_path):
     disk.write_bytes(b"\0" * 16)
     console = tmp_path / "console.log"
     cmd = build_qemu_command(
-        _req(tmp_path), _ctx(tmp_path), Profile(name="vm-paranoico"),
-        caps, tmp_path, 9, input_disk=disk, console_log=console,
+        _req(tmp_path),
+        _ctx(tmp_path),
+        Profile(name="vm-paranoico"),
+        caps,
+        tmp_path,
+        9,
+        input_disk=disk,
+        console_log=console,
     )
     joined = " ".join(cmd)
     assert "readonly=on" in joined
@@ -179,15 +196,15 @@ def test_console_tail_reads_the_guest_log(tmp_path):
     assert console_tail(tmp_path / "missing.log") == ""
 
 
-
 def test_vm_available_requires_image_and_accel():
     from sandboxlab.backends.qemu_vm import QemuVmBackend
 
     b = QemuVmBackend()
     assert b.is_available(Capabilities(platform="linux")) is False
-    assert b.is_available(
-        Capabilities(platform="linux", kvm=True, vm_installed=True)
-    ) is False  # qemu binary missing in test env? -> check which
+    assert (
+        b.is_available(Capabilities(platform="linux", kvm=True, vm_installed=True))
+        is False
+    )  # qemu binary missing in test env? -> check which
 
 
 def test_guest_cid_stable_and_in_range():
@@ -224,8 +241,9 @@ def test_select_backend_hint_for_level0():
     from sandboxlab.core.errors import IsolationUnavailableError
     from sandboxlab.profiles.loader import get_profile
 
-    caps = Capabilities(platform="linux", bwrap=True, bwrap_works=True,
-                        cgroups_v2=True, seccomp=True)
+    caps = Capabilities(
+        platform="linux", bwrap=True, bwrap_works=True, cgroups_v2=True, seccomp=True
+    )
     with pytest.raises(IsolationUnavailableError) as excinfo:
         select_backend(caps, get_profile("vm-paranoico"))
     assert "vm install" in excinfo.value.message
@@ -241,8 +259,10 @@ def test_qemu_command_has_no_duplicate_options(tmp_path):
     (tmp_path / "input").mkdir()
     (tmp_path / "work").mkdir()
     ctx = RunContext(
-        run_id="t1", workdir=tmp_path,
-        sandbox_dir=tmp_path / "input", writable_dir=tmp_path / "work",
+        run_id="t1",
+        workdir=tmp_path,
+        sandbox_dir=tmp_path / "input",
+        writable_dir=tmp_path / "work",
     )
     ctx.extra["program_argv"] = ["/sandbox/x"]
     prog = tmp_path / "prog"

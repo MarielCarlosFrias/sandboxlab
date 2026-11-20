@@ -2,8 +2,6 @@
 
 import gzip
 import shutil
-import struct
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -66,7 +64,7 @@ def test_cpio_archive_is_well_formed():
     )
     entries = _parse_cpio(raw)
     names = [name for name, _, _ in entries]
-    assert names[-1] == "TRAILER!!!"          # the trailer closes the archive
+    assert names[-1] == "TRAILER!!!"  # the trailer closes the archive
     assert "init" in names and "agent" in names and "bin/busybox" in names
     assert "modules/virtio_vsock.ko" in names
     # The kernel does not create parent directories: they must be entries.
@@ -99,23 +97,29 @@ def test_initramfs_init_script_creates_the_guest_paths():
 
 
 def test_flag_parser():
-    from sandboxlab.vm.selftest import _flag
+    from sandboxlab.vm.selftest import _flag, _flags_match
 
     out = "A=1\nB=2\n"
     assert _flag(out, "A") == "1"
     assert _flag(out, "B") == "2"
     assert _flag(out, "C") is None
+    assert _flags_match(out, ("A", "B"), "1") is False
+    assert _flags_match(out, ("A",), "1") is True
+    assert _flags_match(out, ("A", "C"), "1") is False
 
 
 @pytest.mark.skipif(shutil.which("gcc") is None, reason="gcc indisponível")
 def test_probe_program_compiles(tmp_path):
-    from sandboxlab.vm.selftest import MARKER, build_probe
+    from sandboxlab.vm.selftest import MARKER, PROBE_C, build_probe
 
+    assert "{{" not in PROBE_C and "}}" not in PROBE_C
+    assert "static const size_t sizes[] = {0, 3, 55, 56, 63, 64, 119, 120};" in PROBE_C
     probe = build_probe(tmp_path)
     assert probe.is_file()
-    run = subprocess.run([str(probe)], capture_output=True, timeout=30)
-    assert run.returncode == 0
-    assert MARKER in run.stdout.decode()
+    assert probe.stat().st_mode & 0o111
+    # Execution is reserved for the real microVM: the probe deliberately
+    # attempts mount/setuid/vsock and must not run those attempts on the host.
+    assert MARKER in probe.read_bytes().decode("latin1")
 
 
 def test_selftest_result_lines():
@@ -133,12 +137,12 @@ def test_cli_selftest_reports_failure(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 
     import sandboxlab.cli.vm as cli_vm
-    import sandboxlab.vm.selftest as selftest
+    from sandboxlab.vm import selftest
 
     vm_root = tmp_path / "vm"
     (vm_root / "1.0").mkdir(parents=True)
     (vm_root / "1.0" / "image.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(cli_vm, "_prereqs", lambda: [])
+    monkeypatch.setattr(cli_vm, "_prereqs", list)
     monkeypatch.setattr("sandboxlab.core.config.vm_dir", lambda: vm_root)
     monkeypatch.setattr(
         selftest,
@@ -157,7 +161,7 @@ def test_cli_selftest_without_image_exits_3(tmp_path, monkeypatch):
 
     import sandboxlab.cli.vm as cli_vm
 
-    monkeypatch.setattr(cli_vm, "_prereqs", lambda: [])
+    monkeypatch.setattr(cli_vm, "_prereqs", list)
     monkeypatch.setattr("sandboxlab.core.config.vm_dir", lambda: tmp_path / "empty")
     result = CliRunner().invoke(cli_vm.vm_app, ["selftest", "--no-build"])
     assert result.exit_code == 3
