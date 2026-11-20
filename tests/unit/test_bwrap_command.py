@@ -59,8 +59,17 @@ def test_symlinks_only_for_existing_targets(tmp_path, monkeypatch):
         def __init__(self, p):
             self._p = str(p)
 
+        def __fspath__(self):
+            return self._p
+
+        def __str__(self):
+            return self._p
+
         def exists(self):
             return self._p in ("/usr/bin", "/usr/lib")
+
+        def is_file(self):
+            return True
 
     monkeypatch.setattr(bw, "Path", FakePath)
     cmd = build_bwrap_command(_req(tmp_path), _ctx(tmp_path), Profile(name="strict"), 1)

@@ -15,14 +15,19 @@ app = typer.Typer(
     name="sandboxlab",
     help="Executa programas num sandbox isolado e descartável, com relatório.",
     no_args_is_help=True,
+    rich_markup_mode=None,
 )
-profiles_app = typer.Typer(help="Gestão de perfis de isolamento.")
-runs_app = typer.Typer(help="Histórico de execuções.")
+profiles_app = typer.Typer(
+    help="Gestão de perfis de isolamento.", rich_markup_mode=None
+)
+runs_app = typer.Typer(help="Histórico de execuções.", rich_markup_mode=None)
 app.add_typer(profiles_app, name="profiles")
 app.add_typer(runs_app, name="runs")
+from .benchmark import benchmark as _benchmark
 from .vm import vm_app as _vm_app
 from .wsl import wsl_app as _wsl_app
 
+app.command("benchmark")(_benchmark)
 app.add_typer(_vm_app, name="vm")
 app.add_typer(_wsl_app, name="wsl")
 

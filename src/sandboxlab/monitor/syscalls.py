@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import re
 
+from ..core.models import SyscallTraceRecord
+
 # Syscalls worth watching: process/namespace/mount/credential surfaces.
 DANGEROUS_SYSCALLS = {
     "execve",
@@ -185,3 +187,121 @@ def parse_failed_syscalls(text: str) -> list[str]:
     return [f"{name} ×{n}" if n > 1 else name for name, n in ordered][
         :MAX_BLOCKED_ENTRIES
     ]
+
+
+#: Full traces are grouped by (name, errno), so their size does not grow with
+#: the number of calls. These caps bound the number of groups and the example
+#: fields retained from strace, respectively.
+MAX_SYSCALL_TRACE_ENTRIES = 512
+MAX_SYSCALL_TRACE_VALUE_CHARS = 1024
+
+_TRACE_PID_RE = re.compile(r"^\s*(?:\[pid\s+(\d+)\]|(\d+))\s+")
+_TRACE_TS_RE = re.compile(r"^\d+:\d+:\d+(?:\.\d+)?\s+")
+_TRACE_CALL_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\(")
+_TRACE_RESUMED_RE = re.compile(r"<\.\.\.\s+([A-Za-z_][A-Za-z0-9_]*)\s+resumed>(.*)")
+_TRACE_ERROR_RE = re.compile(r"^(-?\d+)\s+([A-Z][A-Z0-9_]+)\b")
+_TRACE_INT_RE = re.compile(r"^-?\d+(?:\s+|$)")
+
+
+def _trace_pid_and_body(line: str) -> tuple[int | None, str]:
+    match = _TRACE_PID_RE.match(line)
+    if match:
+        pid = int(match.group(1) or match.group(2))
+        body = line[match.end() :]
+    else:
+        pid = None
+        body = line.lstrip()
+    return pid, _TRACE_TS_RE.sub("", body, count=1)
+
+
+def _trace_result(value: str) -> tuple[int | str | None, str | None]:
+    value = value.strip()
+    error = _TRACE_ERROR_RE.match(value)
+    if error:
+        return int(error.group(1)), error.group(2)
+    if _TRACE_INT_RE.match(value):
+        return int(value.split(None, 1)[0]), None
+    return value or None, None
+
+
+def parse_syscall_trace(
+    text: str,
+    limit: int = MAX_SYSCALL_TRACE_ENTRIES,
+    value_limit: int = MAX_SYSCALL_TRACE_VALUE_CHARS,
+) -> tuple[list[SyscallTraceRecord], bool]:
+    """Parse a full strace log into bounded ``(name, errno)`` groups.
+
+    ``count`` includes all calls in a group. ``args``, ``result`` and ``pid``
+    are a representative (the first observed call), not per-call history.
+    Unfinished calls are retained with ``result=None``; resumed calls are
+    joined to their unfinished arguments whenever strace supplies both parts.
+
+    The boolean is true when groups were omitted or an example value was
+    clipped. It never means that the dangerous-syscall lists were truncated.
+    """
+    groups: dict[tuple[str, str | None], SyscallTraceRecord] = {}
+    pending: dict[tuple[int | None, str], str] = {}
+    truncated = False
+    value_limit = max(1, int(value_limit))
+
+    def clip(value: str) -> str:
+        nonlocal truncated
+        if len(value) <= value_limit:
+            return value
+        truncated = True
+        return value[: value_limit - 1] + "…"
+
+    def add(pid: int | None, name: str, args: str, raw_result: str) -> None:
+        result, errno = _trace_result(raw_result)
+        key = (name, errno)
+        previous = groups.get(key)
+        if previous is not None:
+            previous.count += 1
+            return
+        groups[key] = SyscallTraceRecord(
+            name=name,
+            args=clip(args.strip()),
+            result=clip(result) if isinstance(result, str) else result,
+            errno=errno,
+            pid=pid,
+        )
+
+    for line in text.splitlines():
+        pid, body = _trace_pid_and_body(line)
+        call = _TRACE_CALL_RE.match(body)
+        if call:
+            name = call.group(1)
+            rest = body[call.end() :]
+            if rest.endswith("<unfinished ...>"):
+                args = rest[: -len("<unfinished ...>")].rstrip()
+                pending[(pid, name)] = args
+                continue
+            boundary = rest.rfind(") = ")
+            if boundary >= 0:
+                add(pid, name, rest[:boundary], rest[boundary + 4 :])
+            continue
+
+        resumed = _TRACE_RESUMED_RE.match(body)
+        if not resumed:
+            continue
+        name = resumed.group(1)
+        rest = resumed.group(2)
+        boundary = rest.rfind(") = ")
+        if boundary < 0:
+            continue
+        initial = pending.pop((pid, name), None)
+        args = rest[:boundary] if initial is None else initial + rest[:boundary]
+        if initial is None:
+            args = "<resumed>" + args
+        add(pid, name, args, rest[boundary + 4 :])
+
+    # A killed process can leave a syscall unfinished forever. Keep the
+    # observed attempt instead of silently dropping it; its result is unknown.
+    for (pid, name), args in pending.items():
+        add(pid, name, args, "")
+
+    ordered = sorted(groups.values(), key=lambda item: (item.name, item.errno or ""))
+    limit = max(0, int(limit))
+    if len(ordered) > limit:
+        truncated = True
+    return ordered[:limit], truncated

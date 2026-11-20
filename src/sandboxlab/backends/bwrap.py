@@ -27,6 +27,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,10 @@ from .base import RawResult, RunContext, timeout_of, truncate_output
 
 _SANDBOX_ROOT = "/sandbox"  # read-only: program + input files
 _WRITABLE_ROOT = "/work"  # the only writable area
+_SECCOMP_SCRIPT = "/tmp/sandboxlab-seccomp.py"
+_DEFAULT_SECCOMP_LAUNCHER = (
+    Path(__file__).parent.parent / "monitor" / "seccomp_launch.py"
+)
 
 _INTERPRETER_MAP = {
     "python3": "/usr/bin/python3",
@@ -273,9 +278,24 @@ def _minimal_root_executable(*candidates: str) -> str | None:
     """Find an executable that really exists below the read-only /usr bind."""
     for candidate in candidates:
         path = Path(candidate)
-        if path.is_file() and os.access(path, os.X_OK):
+        if path.is_file() and os.access(str(path), os.X_OK):
             return candidate
     return None
+
+
+def _seccomp_launcher(ctx: RunContext) -> str:
+    path = ctx.extra.get("seccomp_launcher")
+    if path is None:
+        path = _DEFAULT_SECCOMP_LAUNCHER
+    path = Path(path)
+    if not path.is_file():
+        raise InternalError(f"Launcher seccomp ausente: {path}")
+    if _minimal_root_executable("/usr/bin/python3") is None:
+        raise InternalError(
+            "Seccomp indisponível: falta /usr/bin/python3 no root mínimo "
+            "para carregar a política antes do payload."
+        )
+    return str(path)
 
 
 def _loopback_tools() -> tuple[str, str, str, str]:
@@ -465,6 +485,7 @@ def build_bwrap_command(
                 cmd += ["--setenv", name, "http://127.0.0.1:18080"]
         for name in ("NO_PROXY", "no_proxy"):
             cmd += ["--setenv", name, ""]
+    cmd += ["--ro-bind", _seccomp_launcher(ctx), _SECCOMP_SCRIPT]
     if network == NetworkMode.NONE:
         cmd.append("--unshare-net")
     elif network in (NetworkMode.LOOPBACK, NetworkMode.PROXY_LOG):
@@ -506,6 +527,9 @@ def build_bwrap_command(
     limits += ["--nofile=1024", f"--fsize={256 * 1024 * 1024}", "--"]
 
     program = ctx.extra.get("program_argv") or program_argv("python", req)
+    # Apply the static denylist only after namespace/network setup. prlimit
+    # wraps this launcher, so limits are inherited by the final payload exec.
+    program = ["/usr/bin/python3", _SECCOMP_SCRIPT, "--", *program]
     if network in (NetworkMode.LOOPBACK, NetworkMode.PROXY_LOG):
         shell, ip, unshare, setpriv = _loopback_tools()
     if network == NetworkMode.LOOPBACK:
@@ -566,25 +590,63 @@ def _strace_prefix(
     ctx: RunContext,
     monitor_syscalls: bool = False,
     monitor_files: bool = False,
+    full_trace: bool = False,
 ) -> list[str]:
     """strace OUTSIDE the sandbox (§8.3.6): log on the host only.
 
     The trace set grows to the dangerous-syscall set when the profile (or
     the request) asks for syscall monitoring, and to the file set when
     the user wants to see WHICH data the program uses — one strace
-    serves both parsers.
+    serves both parsers. ``detail=full`` instead selects every syscall.
     """
     from ..monitor.syscalls import syscall_trace_set
 
+    trace_set = (
+        "%all" if full_trace else syscall_trace_set(monitor_syscalls, monitor_files)
+    )
     return [
         "strace",
         "-f",
         "-qq",
+        "-s",
+        "256",
         "-e",
-        f"trace={syscall_trace_set(monitor_syscalls, monitor_files)}",
+        f"trace={trace_set}",
         "-o",
         str(ctx.workdir / STRACE_LOG_NAME),
     ]
+
+
+@lru_cache(maxsize=1)
+def _strace_percent_all_available() -> bool:
+    """Some strace builds spell the complete set ``all``, not ``%all``.
+
+    Probe only /bin/true, once per process. The payload is never executed for
+    capability detection, and rejecting one spelling is not a monitor outage.
+    """
+    try:
+        return (
+            subprocess.run(
+                [
+                    "strace",
+                    "-qq",
+                    "-e",
+                    "trace=%all",
+                    "-o",
+                    os.devnull,
+                    "--",
+                    "/bin/true",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            ).returncode
+            == 0
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def build_argv(
@@ -605,10 +667,16 @@ def build_argv(
     monitor_syscalls = bool(
         getattr(req, "monitor_syscalls", False) or profile.monitor_syscalls
     )
-    if req.light and monitor_syscalls:
+    full_trace = req.detail == "full" and not req.light
+    if req.light and monitor_syscalls and req.detail != "full":
         raise InvalidRequestError(
             "light=true é incompatível com monitor_syscalls: o modo leve "
             "desativa o strace necessário à monitorização."
+        )
+    if req.light and req.detail == "full":
+        notes.append(
+            "detail=full degradado por light=true: a captura integral de "
+            "syscalls com strace foi desativada; syscalls_trace fica vazio."
         )
 
     # Layer 3 (inner): bwrap + prlimit + program.
@@ -626,12 +694,23 @@ def build_argv(
                 "modo leve: monitorização de rede por strace desativada "
                 "(a rede continuou desligada)."
             )
-    elif network == NetworkMode.NONE or monitor_syscalls:
+    elif network == NetworkMode.NONE or monitor_syscalls or full_trace:
         if strace_available():
-            argv = _strace_prefix(ctx, monitor_syscalls, monitor_files) + ["--"] + argv
+            argv = (
+                _strace_prefix(
+                    ctx, monitor_syscalls, monitor_files, full_trace=full_trace
+                )
+                + ["--"]
+                + argv
+            )
         else:
             notes.append(
-                "strace/ptrace indisponíveis: observação pedida não foi "
+                (
+                    "detail=full degradado: captura integral de syscalls indisponível; "
+                    if full_trace
+                    else ""
+                )
+                + "strace/ptrace indisponíveis: observação pedida não foi "
                 "recolhida"
                 + (
                     " (a rede continuou desligada)."
@@ -833,6 +912,8 @@ class BwrapBackend:
 
             for note in ctx.extra.get("display_notes", []):
                 report.isolation.notes.append(note)
+            for note in ctx.extra.get("execution_notes", []):
+                report.isolation.notes.append(note)
 
             # Honesty: writable host dirs are outside the /work diff scope.
             if req.fs_writable_paths:
@@ -951,6 +1032,7 @@ class BwrapBackend:
         monitor_syscalls = bool(
             getattr(req, "monitor_syscalls", False) or profile.monitor_syscalls
         )
+        full_trace = req.detail == "full" and not req.light
 
         max_out = profile.max_output_bytes
         if settings is not None:
@@ -978,6 +1060,19 @@ class BwrapBackend:
         status_r, status_w = os.pipe()
         try:
             argv, monitor_notes = build_argv(req, ctx, profile, caps, status_w)
+            if full_trace and "strace" in argv and not _strace_percent_all_available():
+                try:
+                    all_index = argv.index("trace=%all", argv.index("strace"))
+                except ValueError:
+                    pass
+                else:
+                    argv[all_index] = "trace=all"
+                    ctx.extra["execution_notes"] = [
+                        (
+                            "O strace não aceitou trace=%all; foi usado trace=all, "
+                            "o nome equivalente para capturar TODAS as syscalls."
+                        )
+                    ]
             ctx.extra["command"] = list(argv)  # D42: for the replay block
 
             t0 = time.monotonic()
@@ -1139,7 +1234,11 @@ class BwrapBackend:
         executed: list[str] = []
         accessed: list[str] = []
         accessed_truncated = False
+        trace = []
+        trace_truncated = False
         strace_log = ctx.workdir / STRACE_LOG_NAME
+        ctx.extra["syscalls_trace"] = trace
+        ctx.extra["syscalls_trace_truncated"] = trace_truncated
         if strace_log.is_file():
             try:
                 text = strace_log.read_text(encoding="utf-8", errors="replace")
@@ -1155,18 +1254,24 @@ class BwrapBackend:
                 from ..monitor.syscalls import filter_from_program_exec
 
                 argv = ctx.extra.get("program_argv") or []
-                program_path = argv[-1] if argv else None
+                program_path = (argv[0] if full_trace else argv[-1]) if argv else None
                 program_text = filter_from_program_exec(text, program_path)
                 if program_text == text and child_pid:
                     # The execve marker was not found: fall back to the pid.
                     program_text = filter_by_pid(text, child_pid)
-                if monitor_syscalls:
+                if full_trace:
+                    from ..monitor.syscalls import parse_syscall_trace
+
+                    trace, trace_truncated = parse_syscall_trace(program_text)
+                if monitor_syscalls or full_trace:
                     from ..monitor.syscalls import (
                         parse_accessed_files,
                         parse_executed_syscalls,
                         parse_failed_syscalls,
                     )
 
+                    # Keep the established meanings: blocked failures and
+                    # successfully executed DANGEROUS syscalls only.
                     syscalls = parse_failed_syscalls(program_text)
                     executed = parse_executed_syscalls(program_text)
                     accessed, accessed_truncated = parse_accessed_files(program_text)
@@ -1175,6 +1280,8 @@ class BwrapBackend:
             ctx.extra["files_accessed"] = accessed
             ctx.extra["files_accessed_truncated"] = accessed_truncated
             ctx.extra["syscalls_executed"] = executed
+            ctx.extra["syscalls_trace"] = trace
+            ctx.extra["syscalls_trace_truncated"] = trace_truncated
             try:
                 strace_log.unlink()  # keep --keep workdirs clean
             except OSError:

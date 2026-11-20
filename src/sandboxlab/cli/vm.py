@@ -18,7 +18,9 @@ from pathlib import Path
 
 import typer
 
-vm_app = typer.Typer(help="Gestão da microVM opcional (isolamento nível 0).")
+vm_app = typer.Typer(
+    help="Gestão da microVM opcional (isolamento nível 0).", rich_markup_mode=None
+)
 
 REQUIRED_FILES = ("vmlinuz", "initrd.img")  # initramfs-only layout (D23)
 

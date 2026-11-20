@@ -256,6 +256,22 @@ class ReportReplay(BaseModel):
     replay: str = ""  # a copy-paste command
 
 
+class SyscallTraceRecord(BaseModel):
+    """One name/errno group from a full strace capture.
+
+    ``count`` covers every observed call in the group. The remaining fields
+    describe the first observed example; later calls can have different
+    arguments, results, or pids.
+    """
+
+    name: str
+    args: str = ""
+    result: int | str | None = None
+    errno: str | None = None
+    pid: int | None = None
+    count: int = Field(default=1, ge=1)
+
+
 class Report(BaseModel):
     """Full run report. Stable contract, schema 1.0."""
 
@@ -272,6 +288,8 @@ class Report(BaseModel):
     resources: ResourceReport = Field(default_factory=ResourceReport)
     syscalls_blocked: list[str] = Field(default_factory=list)
     syscalls_executed: list[str] = Field(default_factory=list)  # §10
+    syscalls_trace: list[SyscallTraceRecord] = Field(default_factory=list)
+    syscalls_trace_truncated: bool = False
     files_accessed: list[str] = Field(default_factory=list)  # §10 (observado)
     files_accessed_truncated: bool = False
     monitors_unavailable: list[str] = Field(default_factory=list)

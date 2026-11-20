@@ -26,9 +26,12 @@ negativos, documentação e evidência real no ambiente aplicável.
    e bloqueio de bypass TCP/UDP. IPv6/DNS especializado e testes de
    concorrência alargada ficam para o reforço contínuo, não como validação
    já realizada.
-2. **Enforcement e observação:** seccomp com bloqueio real, cgroups para
-   CPU/memória/processos, modo `full` com syscalls completas e benchmarks
-   das metas da especificação.
+2. **Enforcement e observação — CONCLUÍDO:** denylist estática seccomp com
+   `EPERM`, cgroups verificados com `systemd-run --user`, modo `full` com
+   `strace %all` e agregação compatível. Evidência: 375 testes passados e 3
+   skips; launcher com I/O normal preservado e chamadas perigosas bloqueadas.
+   Benchmarks: help <200 ms, RSS <60 MiB, probe <20 ms e bwrap <300 ms na
+   amostra válida; boot VM continua acima de 1,5 s e fica para otimização.
 3. **VM para aplicações reais:** bundles, runtimes dinâmicos/Python,
    transporte sem mtools/limite de 8 MB, métricas no guest e arranque abaixo
    de 1,5 s no hardware de referência.

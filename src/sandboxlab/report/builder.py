@@ -18,6 +18,7 @@ from ..core.models import (
     RiskLevel,
     RiskReport,
     RunRequest,
+    SyscallTraceRecord,
 )
 from ..monitor.fs_diff import diff_snapshots, snapshot_dir
 from .sanitize import sanitize_text
@@ -223,6 +224,13 @@ def finish_report(
     )
 
     report.syscalls_blocked = list(raw.syscalls_blocked)
+    report.syscalls_trace = [
+        SyscallTraceRecord.model_validate(item)
+        for item in ctx.extra.get("syscalls_trace", [])
+    ]
+    report.syscalls_trace_truncated = bool(
+        ctx.extra.get("syscalls_trace_truncated", False)
+    )
     report.monitors_unavailable = list(raw.monitors_unavailable)
 
     if (req.network or profile.network) in (NetworkMode.ALLOW, NetworkMode.PROXY_LOG):
@@ -261,6 +269,8 @@ def finish_report(
             truncated_parts.append("files")
         if report.files_accessed_truncated:
             truncated_parts.append("files_accessed")
+        if report.syscalls_trace_truncated:
+            truncated_parts.append("syscalls_trace")
         if truncated_parts:
             report.warnings.append(
                 "detail=full: sem cortes adicionais de apresentação; "
@@ -270,11 +280,17 @@ def finish_report(
             )
         else:
             report.warnings.append(
-                "detail=full: relatório completo, sem cortes nas listas."
+                "detail=full: sem cortes adicionais de apresentação; "
+                "aplicam-se os limites de recolha documentados."
             )
-        if not report.syscalls_blocked and not profile.monitor_syscalls:
+        if (
+            not report.syscalls_trace
+            and not req.light
+            and not any("strace" in note for note in report.monitors_unavailable)
+        ):
             report.monitors_unavailable.append(
-                "syscalls não observadas: o perfil não pede monitor_syscalls=true"
+                "syscalls não observadas: detail=full não produziu "
+                "syscalls_trace neste backend"
             )
 
     save_report(report)
