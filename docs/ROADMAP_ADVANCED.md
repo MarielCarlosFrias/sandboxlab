@@ -38,8 +38,11 @@ negativos, documentação e evidência real no ambiente aplicável.
    Evidência: 391 testes passados e 3 skips; selftest 12/12, Python dinâmico e
    bundle com imports/dados reais. Métricas no guest e boot abaixo de 1,5 s
    continuam pendentes; opções ACPI/loglevel/PMU não melhoraram o boot.
-4. **Cadeia de fornecimento:** build reproduzível, manifesto/SBOM, assinatura
-   minisign, instalação/atualização/remoção verificadas.
+4. **Cadeia de fornecimento — CONCLUÍDA:** manifesto canónico e SBOM,
+   initramfs reproduzível, assinatura/verificação minisign com chaves locais,
+   instalação/atualização/remoção com staging e rollback. Evidência: 398 testes
+   passados e 3 skips; assinatura/adulteração, permissões, rollback e bytes
+   reproduzíveis cobertos. Repositório público continua fora de âmbito.
 5. **Plataformas:** Podman rootless e Windows/WSL/WHPX reais, com skips
    explícitos quando o ambiente não existir e sem declarar validação simulada.
 6. **Jobs e auditoria:** fila SQLite, estados duráveis, quotas, recuperação de

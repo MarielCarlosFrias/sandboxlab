@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import hmac
 import io
 import json
 import os
@@ -31,8 +32,10 @@ import re
 import shutil
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path, PurePosixPath
 
+from .. import __version__
 from ..core.config import vm_dir
 from ..core.errors import IsolationUnavailableError
 
@@ -44,6 +47,25 @@ _VSOCK_STATUSES = frozenset(("builtin", "module", "unknown"))
 _NINEP_STATUSES = frozenset(("builtin", "unavailable", "unknown"))
 _NINEP_OPTIONS = ("CONFIG_NET_9P", "CONFIG_NET_9P_VIRTIO", "CONFIG_9P_FS")
 _MODULE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*\.ko\Z")
+MANIFEST_NAME = "image.json"
+SBOM_NAME = "sbom.json"
+SUMS_NAME = "SHA256SUMS"
+IMAGE_FILES = ("vmlinuz", "initrd.img", MANIFEST_NAME, SBOM_NAME)
+SOURCE_DATE_EPOCH = 0
+
+
+def canonical_json_bytes(data: dict) -> bytes:
+    """Canonical JSON: sorted keys, compact separators, UTF-8 and final LF."""
+    return (
+        json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        + "\n"
+    ).encode("utf-8")
+
+
+def _write_canonical_json(path: Path, data: dict) -> None:
+    path.write_bytes(canonical_json_bytes(data))
+    path.chmod(0o644)
+    os.utime(path, (SOURCE_DATE_EPOCH, SOURCE_DATE_EPOCH))
 
 
 def _validate_version(version: str) -> str:
@@ -99,6 +121,10 @@ def kernel_version(kernel: Path) -> str:
     """
     if kernel.name.startswith("vmlinuz-"):
         return kernel.name.removeprefix("vmlinuz-")
+    if kernel.name == "bzImage" and len(kernel.parents) > 3:
+        release_file = kernel.parents[3] / "include" / "config" / "kernel.release"
+        if release_file.is_file():
+            return _validate_version(release_file.read_text(encoding="utf-8").strip())
     parent = kernel.parent.name
     if parent and parent not in ("", ".", "/"):
         return parent
@@ -429,7 +455,7 @@ def _validate_vsock_modules(modules: list[tuple[str, bytes]], release: str) -> N
 
 
 def _read_image_manifest(image: Path, release: str) -> dict:
-    if image.name != release or image.is_symlink():
+    if image.is_symlink() or not image.is_dir():
         raise IsolationUnavailableError("Imagem de outro kernel ou insegura.")
     try:
         data = json.loads((image / "image.json").read_text(encoding="utf-8"))
@@ -458,46 +484,115 @@ def _read_image_manifest(image: Path, release: str) -> dict:
 
 
 def _verify_image_sums(image: Path) -> None:
-    """Verify all listed artefacts and require both boot artefacts."""
-    sums = image / "SHA256SUMS"
+    """Require exactly the local image files and validate every SHA-256."""
+    sums = image / SUMS_NAME
+    if image.is_symlink() or not image.is_dir() or sums.is_symlink():
+        raise IsolationUnavailableError(f"Imagem ausente ou insegura: {image}.")
     try:
-        lines = sums.read_text(encoding="utf-8").splitlines()
-    except OSError as exc:
+        raw = sums.read_bytes()
+        text = raw.decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
         raise IsolationUnavailableError(f"Não consegui ler {sums}: {exc}") from exc
+    if not text.endswith("\n") or "\r" in text:
+        raise IsolationUnavailableError(f"{sums} não está no formato canónico.")
     entries: dict[str, str] = {}
-    for line in lines:
+    for line in text.splitlines():
         digest, separator, name = line.partition("  ")
         if (
             not separator
-            or re.fullmatch(r"[0-9a-fA-F]{64}", digest) is None
-            or not name
-            or name in (".", "..")
-            or Path(name).name != name
-            or "/" in name
-            or "\\" in name
+            or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+            or name not in IMAGE_FILES
             or name in entries
         ):
             raise IsolationUnavailableError(
                 f"Linha inválida ou insegura em {sums}: {line!r}."
             )
-        entries[name] = digest.lower()
-    if not {"vmlinuz", "initrd.img"}.issubset(entries):
-        raise IsolationUnavailableError(f"{sums} não contém vmlinuz e initrd.img.")
+        entries[name] = digest
+    if set(entries) != set(IMAGE_FILES):
+        raise IsolationUnavailableError(
+            f"{sums} tem de conter exactamente {', '.join(IMAGE_FILES)}."
+        )
+    canonical = "".join(f"{entries[name]}  {name}\n" for name in sorted(entries))
+    if text != canonical:
+        raise IsolationUnavailableError(f"{sums} não está ordenado/canónico.")
     for name, expected in entries.items():
         artefact = image / name
         if artefact.is_symlink() or not artefact.is_file():
             raise IsolationUnavailableError(
                 f"Artefacto ausente ou inseguro: {artefact}."
             )
-        if _sha256_file(artefact) != expected:
+        if not hmac.compare_digest(_sha256_file(artefact), expected):
             raise IsolationUnavailableError(
                 f"SHA-256 não corresponde ao artefacto {artefact}."
             )
 
 
+def verify_image_integrity(image: Path) -> dict:
+    """Validate hashes, canonical JSON and the manifest/SBOM hash linkage."""
+    image = Path(image)
+    _verify_image_sums(image)
+    try:
+        manifest_bytes = (image / MANIFEST_NAME).read_bytes()
+        sbom_bytes = (image / SBOM_NAME).read_bytes()
+        manifest = json.loads(manifest_bytes)
+        sbom = json.loads(sbom_bytes)
+    except (OSError, ValueError) as exc:
+        raise IsolationUnavailableError(
+            f"Manifesto/SBOM inválido na imagem {image}: {exc}"
+        ) from exc
+    if (
+        not isinstance(manifest, dict)
+        or not isinstance(sbom, dict)
+        or manifest_bytes != canonical_json_bytes(manifest)
+        or sbom_bytes != canonical_json_bytes(sbom)
+    ):
+        raise IsolationUnavailableError("Manifesto e SBOM têm de ser JSON canónico.")
+    version = manifest.get("version")
+    _validate_version(version if isinstance(version, str) else "")
+    if manifest.get("schema_version") != 1 or sbom.get("bomFormat") != "CycloneDX":
+        raise IsolationUnavailableError("Versão de manifesto/SBOM não suportada.")
+    _read_image_manifest(image, version)
+    artefacts = manifest.get("artifacts")
+    if not isinstance(artefacts, dict):
+        raise IsolationUnavailableError("Manifesto sem hashes dos artefactos.")
+    for name in ("vmlinuz", "initrd.img"):
+        record = artefacts.get(name)
+        path = image / name
+        if (
+            not isinstance(record, dict)
+            or record.get("sha256") != _sha256_file(path)
+            or record.get("size") != path.stat().st_size
+        ):
+            raise IsolationUnavailableError(
+                f"Manifesto não corresponde ao artefacto {name}."
+            )
+    components = sbom.get("components")
+    if not isinstance(components, list):
+        raise IsolationUnavailableError("SBOM sem componentes.")
+    by_name = {
+        component.get("name"): component
+        for component in components
+        if isinstance(component, dict)
+    }
+    for name, artefact in (("linux-kernel", "vmlinuz"), ("initramfs", "initrd.img")):
+        component = by_name.get(name, {})
+        hashes = component.get("hashes", [])
+        expected = artefacts[artefact]["sha256"]
+        if not any(
+            isinstance(item, dict)
+            and item.get("alg") == "SHA-256"
+            and item.get("content") == expected
+            for item in hashes
+        ):
+            raise IsolationUnavailableError(f"SBOM não cobre {artefact}.")
+    return manifest
+
+
 def _verified_image_modules(image: Path, kernel: Path) -> list[tuple[str, bytes]]:
     """Modules reusable only from the exact, integrity-checked kernel."""
     release = kernel_version(kernel)
+    if image.name != release:
+        raise IsolationUnavailableError("Imagem de outro kernel.")
     manifest = _read_image_manifest(image, release)
     if manifest["vsock"] != "module":
         raise IsolationUnavailableError(
@@ -615,10 +710,29 @@ def collect_vsock_modules(kernel: Path) -> list[tuple[str, bytes]]:
 def _compile(src: Path, out: Path) -> None:
     try:
         proc = subprocess.run(
-            ["gcc", "-static", "-O2", "-Wall", "-o", str(out), str(src)],
+            [
+                "gcc",
+                "-static",
+                "-O2",
+                "-Wall",
+                "-frandom-seed=sandboxlab-" + src.stem,
+                "-ffile-prefix-map=" + str(src.parent) + "=.",
+                "-fdebug-prefix-map=" + str(src.parent) + "=.",
+                "-Wl,--build-id=none",
+                "-o",
+                str(out),
+                str(src),
+            ],
             capture_output=True,
             timeout=120,
             check=False,
+            env={
+                **os.environ,
+                "LC_ALL": "C",
+                "SOURCE_DATE_EPOCH": str(SOURCE_DATE_EPOCH),
+                "TZ": "UTC",
+                "ZERO_AR_DATE": "1",
+            },
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise IsolationUnavailableError(
@@ -633,6 +747,8 @@ def _compile(src: Path, out: Path) -> None:
         raise IsolationUnavailableError(
             f"gcc terminou sem produzir o executável esperado: {out}."
         )
+    out.chmod(0o755)
+    os.utime(out, (SOURCE_DATE_EPOCH, SOURCE_DATE_EPOCH))
 
 
 def _cpio_header(ino: int, mode: int, size: int, name_len: int) -> bytes:
@@ -770,21 +886,57 @@ def build_initramfs(
         _cpio_add(out, ino, 0o755 | 0o100000, name, data)
         ino += 1
     _cpio_trailer(out, ino)
-    return gzip.compress(out.getvalue(), mtime=0)
+    # GzipFile (rather than zlib's mtime=0 shortcut) also fixes the OS byte,
+    # making the bytes stable across supported Python/zlib implementations.
+    compressed = io.BytesIO()
+    with gzip.GzipFile(
+        filename="", mode="wb", fileobj=compressed, compresslevel=9, mtime=0
+    ) as fh:
+        fh.write(out.getvalue())
+    return compressed.getvalue()
+
+
+def activate_staged_image(staging: Path, dest: Path, *, replace: bool) -> Path:
+    """Atomically activate staging, restoring the old image on rename failure."""
+    occupied = dest.is_symlink() or dest.exists()
+    if occupied and not replace:
+        raise IsolationUnavailableError(f"A imagem {dest} já existe; usa update.")
+    if dest.is_symlink():
+        raise IsolationUnavailableError(f"Destino de imagem inseguro: {dest}.")
+    backup: Path | None = None
+    try:
+        if occupied:
+            backup = dest.with_name(f".{dest.name}.rollback-{uuid.uuid4().hex}")
+            os.replace(dest, backup)
+        try:
+            os.replace(staging, dest)
+        except OSError:
+            if backup is not None:
+                os.replace(backup, dest)
+                backup = None
+            raise
+    except OSError as exc:
+        raise IsolationUnavailableError(
+            f"Falha a activar {dest}; a versão anterior foi preservada: {exc}"
+        ) from exc
+    if backup is not None:
+        shutil.rmtree(backup)
+    return dest
 
 
 def build_local_image(
     version: str | None = None,
     dest_base: Path | None = None,
     kernel: Path | None = None,
+    force: bool = False,
 ) -> Path:
-    """Compile init+agent, assemble the initramfs and install the image."""
+    """Build offline in staging and atomically install a reproducible image."""
     for tool in _REQUIRED_TOOLS:
         if shutil.which(tool) is None:
             raise IsolationUnavailableError(
                 f"Falta '{tool}' para construir a imagem localmente. "
-                "Instala (ex.: sudo apt install build-essential) ou usa "
-                "SANDBOXLAB_VM_URL quando o repositório oficial existir."
+                "Instala-o com o gestor de pacotes (ex.: build-essential). "
+                "Não existe repositório público de imagens configurado."
             )
     busybox = shutil.which("busybox")
     if busybox is None:
@@ -802,27 +954,13 @@ def build_local_image(
         )
 
     src_dir = Path(__file__).parent
-    version = _validate_version(version or kernel_version(kernel))
+    release = kernel_version(kernel)
+    version = _validate_version(version or release)
     dest_base = dest_base or vm_dir()
     dest = dest_base / version
+    if not force and _installed_image_is_reusable(dest, kernel, version):
+        return dest
 
-    # A current installed image needs no compiler output and, importantly,
-    # must not be rebuilt merely because its separate config is unavailable.
-    # Integrity and the recorded known support are still checked first.
-    installed_initrd = dest / "initrd.img"
-    if installed_initrd.is_file():
-        newest_src = max(
-            (src_dir / "agent.c").stat().st_mtime,
-            (src_dir / "init.c").stat().st_mtime,
-        )
-        if (
-            newest_src <= installed_initrd.stat().st_mtime
-            and _installed_image_is_reusable(dest, kernel, version)
-        ):
-            return dest
-
-    # A new installation only concludes with builtin support proven by the
-    # config or with modules whose kernel identity and vermagic are proven.
     vsock = "builtin" if kernel_has_vsock_builtin(kernel) else "module"
     ninep = kernel_9p_status(kernel)
     try:
@@ -836,41 +974,52 @@ def build_local_image(
                 "kernel, com SHA-256 e vermagic compatíveis."
             ) from exc
         vsock = "module"
-        print(
-            "SandboxLab: a reutilizar módulos vsock verificados da imagem "
-            f"instalada do mesmo kernel '{kernel_version(kernel)}'."
-        )
 
-    # Do not even create the destination until required vsock support is
-    # demonstrable. Staging is unique and removed on every failure path.
-    dest.mkdir(parents=True, exist_ok=True)
-    tmp = Path(
-        tempfile.mkdtemp(
-            prefix="sandboxlab-vm-build-",
-            dir=os.environ.get("SANDBOXLAB_VM_STAGE", "/tmp"),
-        )
-    )
+    # Only proven inputs allow even the staging parent to be created. All
+    # writes stay on the destination filesystem so activation is atomic.
+    dest_base.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{version}.build-", dir=dest_base))
+    work = staging / ".work"
+    work.mkdir()
     try:
-        _compile(src_dir / "init.c", tmp / "init")  # sanity: compiles
-        _compile(src_dir / "agent.c", tmp / "agent")
-        shutil.copy2(busybox, tmp / "busybox")
-        # Reusing a kernel that IS the installed one (SANDBOXLAB_VM_KERNEL
-        # or --kernel pointing into vm_dir/<version>/) must not copy a
-        # file onto itself (SameFileError).
-        kernel_dest = dest / "vmlinuz"
-        if kernel.resolve() != kernel_dest.resolve():
-            shutil.copy2(kernel, kernel_dest)
-        initrd = build_initramfs(
-            (tmp / "agent").read_bytes(),
-            (tmp / "busybox").read_bytes(),
+        _compile(src_dir / "init.c", work / "init")  # sanity: compiles
+        _compile(src_dir / "agent.c", work / "agent")
+        agent_bytes = (work / "agent").read_bytes()
+        busybox_bytes = Path(busybox).read_bytes()
+        shutil.copyfile(kernel, staging / "vmlinuz")
+        initrd = build_initramfs(agent_bytes, busybox_bytes, guest_modules)
+        (staging / "initrd.img").write_bytes(initrd)
+        shutil.rmtree(work)
+        for artefact in (staging / "vmlinuz", staging / "initrd.img"):
+            artefact.chmod(0o644)
+            os.utime(artefact, (SOURCE_DATE_EPOCH, SOURCE_DATE_EPOCH))
+        source_hashes = {
+            name: _sha256_file(src_dir / name) for name in ("agent.c", "init.c")
+        }
+        _write_manifest(
+            staging,
+            version,
             guest_modules,
+            vsock,
+            ninep,
+            agent_bytes=agent_bytes,
+            busybox_bytes=busybox_bytes,
+            kernel_release=release,
+            source_hashes=source_hashes,
         )
-        (dest / "initrd.img").write_bytes(initrd)
+        verify_image_integrity(staging)
+        return activate_staged_image(staging, dest, replace=True)
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
 
-    _write_manifest(dest, version, guest_modules, vsock, ninep)
-    return dest
+
+def _hash_record(data: bytes) -> dict[str, int | str]:
+    return {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+
+
+def _sbom_hash(digest: str) -> list[dict[str, str]]:
+    return [{"alg": "SHA-256", "content": digest}]
 
 
 def _write_manifest(
@@ -879,12 +1028,16 @@ def _write_manifest(
     modules: list[tuple[str, bytes]] | None = None,
     vsock: str | None = None,
     ninep: str = "unknown",
+    *,
+    agent_bytes: bytes | None = None,
+    busybox_bytes: bytes | None = None,
+    kernel_release: str | None = None,
+    source_hashes: dict[str, str] | None = None,
 ) -> None:
+    """Write canonical image.json, CycloneDX sbom.json and SHA256SUMS."""
     modules = modules or []
     _validate_version(version)
     names = [_validate_module_name(name) for name, _ in modules]
-    # An omitted status is deliberately conservative: an empty module list
-    # is unknown, never implicit proof of builtin support.
     vsock = vsock or ("module" if modules else "unknown")
     if vsock not in _VSOCK_STATUSES:
         raise IsolationUnavailableError(f"Estado vsock inválido: {vsock!r}.")
@@ -898,25 +1051,124 @@ def _write_manifest(
         raise IsolationUnavailableError(
             f"Estado vsock '{vsock}' incoerente com os módulos {names}."
         )
-    (dest / "image.json").write_text(
-        json.dumps(
+
+    artifacts: dict[str, dict[str, int | str]] = {}
+    for name in ("vmlinuz", "initrd.img"):
+        path = dest / name
+        if path.is_file() and not path.is_symlink():
+            artifacts[name] = _hash_record(path.read_bytes())
+    manifest = {
+        "schema_version": 1,
+        "version": version,
+        # Acceleration is detected at runtime; recording host access here made
+        # otherwise identical builds differ and was never used to select KVM.
+        "accel": "auto",
+        "layout": "initramfs+host-kernel (sem rootfs Alpine; D23)",
+        "vsock": vsock,
+        "9p": ninep,
+        "guest_modules": names,
+        "artifacts": artifacts,
+        "build": {
+            "source_date_epoch": SOURCE_DATE_EPOCH,
+            "cpio": "newc",
+            "compression": "gzip",
+            "file_mode": "0644",
+        },
+    }
+    if agent_bytes is not None:
+        manifest["agent"] = _hash_record(agent_bytes)
+
+    components: list[dict] = []
+    if "vmlinuz" in artifacts:
+        components.append(
             {
+                "type": "firmware",
+                "bom-ref": "kernel",
+                "name": "linux-kernel",
+                "version": kernel_release or version,
+                "hashes": _sbom_hash(artifacts["vmlinuz"]["sha256"]),
+                "properties": [{"name": "sandboxlab:path", "value": "vmlinuz"}],
+            }
+        )
+    if agent_bytes is not None:
+        agent_hash = hashlib.sha256(agent_bytes).hexdigest()
+        properties = [
+            {"name": "sandboxlab:path", "value": "initramfs:/agent"},
+            {"name": "sandboxlab:mode", "value": "0755"},
+        ]
+        for name, digest in sorted((source_hashes or {}).items()):
+            properties.append(
+                {"name": f"sandboxlab:source-sha256:{name}", "value": digest}
+            )
+        components.append(
+            {
+                "type": "application",
+                "bom-ref": "agent",
+                "name": "sandboxlab-agent",
+                "version": __version__,
+                "hashes": _sbom_hash(agent_hash),
+                "properties": properties,
+            }
+        )
+    if busybox_bytes is not None:
+        components.append(
+            {
+                "type": "application",
+                "bom-ref": "busybox",
+                "name": "busybox",
+                "version": "unknown",
+                "hashes": _sbom_hash(hashlib.sha256(busybox_bytes).hexdigest()),
+                "properties": [
+                    {"name": "sandboxlab:path", "value": "initramfs:/bin/busybox"}
+                ],
+            }
+        )
+    if "initrd.img" in artifacts:
+        components.append(
+            {
+                "type": "firmware",
+                "bom-ref": "initramfs",
+                "name": "initramfs",
                 "version": version,
-                "accel": "kvm"
-                if os.access("/dev/kvm", os.R_OK | os.W_OK)
-                else ("whpx" if platform.system() == "Windows" else "none"),
-                "layout": "initramfs+host-kernel (sem rootfs Alpine; D23)",
-                "vsock": vsock,
-                "9p": ninep,
-                "guest_modules": names,
+                "hashes": _sbom_hash(artifacts["initrd.img"]["sha256"]),
+                "properties": [
+                    {"name": "sandboxlab:path", "value": "initrd.img"},
+                    *[
+                        {"name": "sandboxlab:module-order", "value": name}
+                        for name in names
+                    ],
+                ],
+            }
+        )
+    sbom = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "version": 1,
+        "metadata": {
+            "component": {
+                "type": "firmware",
+                "name": "sandboxlab-microvm",
+                "version": version,
             },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
+            "properties": [
+                {
+                    "name": "sandboxlab:source-date-epoch",
+                    "value": str(SOURCE_DATE_EPOCH),
+                }
+            ],
+        },
+        "components": components,
+    }
+    _write_canonical_json(dest / MANIFEST_NAME, manifest)
+    _write_canonical_json(dest / SBOM_NAME, sbom)
     lines = []
-    for f in sorted(dest.iterdir()):
-        if f.name in ("image.json", "SHA256SUMS") or f.is_symlink() or not f.is_file():
-            continue
-        lines.append(f"{_sha256_file(f)}  {f.name}")
-    (dest / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for name in sorted(IMAGE_FILES):
+        path = dest / name
+        if path.is_file() and not path.is_symlink():
+            lines.append(f"{_sha256_file(path)}  {name}")
+    sums = dest / SUMS_NAME
+    sums.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    sums.chmod(0o644)
+    os.utime(sums, (SOURCE_DATE_EPOCH, SOURCE_DATE_EPOCH))
+    # Never leave a stale signature after changing signed content.
+    (dest / "SHA256SUMS.minisig").unlink(missing_ok=True)
