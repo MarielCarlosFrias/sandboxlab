@@ -1,0 +1,198 @@
+"""Isolated subagent tree with messages, cancellation and final results."""
+
+from __future__ import annotations
+
+import re
+import threading
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+
+class AgentStatus(str, Enum):
+    RUNNING = "running"
+    INACTIVE = "inactive"
+    STOPPING = "stopping"
+    CORRUPT = "corrupt"
+    UNSUPPORTED = "unsupported"
+    UNAVAILABLE = "unavailable"
+
+
+@dataclass
+class AgentMessage:
+    id: str
+    sender: str
+    recipient: str
+    content: str
+    created_at: str
+    delivered: bool = False
+
+
+@dataclass
+class Subagent:
+    name: str
+    description: str
+    cwd: Path
+    parent: str | None
+    status: AgentStatus = AgentStatus.INACTIVE
+    result: Any = None
+    created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    finished_at: str | None = None
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    messages: list[AgentMessage] = field(default_factory=list)
+
+
+class SubagentError(Exception):
+    pass
+
+
+class SubagentNotFoundError(SubagentError, KeyError):
+    pass
+
+
+class SubagentRegistry:
+    """Thread-safe agent registry; no LLM calls or implicit actions are made."""
+
+    def __init__(self, cwd: str | Path) -> None:
+        self._root = Path(cwd).resolve()
+        self._root.mkdir(parents=True, exist_ok=True)
+        self._agents: dict[str, Subagent] = {
+            "lead": Subagent(
+                name="lead",
+                description="root agent",
+                cwd=self._root,
+                parent=None,
+            )
+        }
+        self._workers: dict[str, Callable[[Subagent], Any]] = {}
+        self._threads: dict[str, threading.Thread] = {}
+        self._lock = threading.RLock()
+
+    def _get(self, name: str) -> Subagent:
+        try:
+            return self._agents[name]
+        except KeyError as exc:
+            raise SubagentNotFoundError(name) from exc
+
+    @staticmethod
+    def _validate_name(name: str) -> None:
+        if name == "lead" or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name):
+            raise ValueError(f"invalid subagent name: {name!r}")
+
+    def create(
+        self,
+        name: str,
+        description: str,
+        *,
+        parent: str = "lead",
+        cwd: str | Path | None = None,
+        worker: Callable[[Subagent], Any] | None = None,
+    ) -> Subagent:
+        self._validate_name(name)
+        with self._lock:
+            parent_row = self._get(parent)
+            full_name = name if parent == "lead" else f"{parent}/{name}"
+            if full_name in self._agents:
+                raise ValueError(f"subagent already exists: {full_name}")
+            if parent_row.status in (
+                AgentStatus.CORRUPT,
+                AgentStatus.UNSUPPORTED,
+                AgentStatus.UNAVAILABLE,
+            ):
+                raise SubagentError(f"parent unavailable: {parent_row.status.value}")
+            if cwd is None:
+                path = parent_row.cwd / ".sandboxlab-agents" / name
+            else:
+                path = Path(cwd).expanduser().resolve()
+            path.mkdir(parents=True, exist_ok=True)
+            row = Subagent(
+                name=full_name,
+                description=description,
+                cwd=path,
+                parent=parent,
+            )
+            self._agents[full_name] = row
+            if worker is not None:
+                self._workers[full_name] = worker
+            return row
+
+    def get(self, name: str) -> Subagent:
+        with self._lock:
+            return self._get(name)
+
+    def list(self) -> list[Subagent]:
+        with self._lock:
+            return sorted(self._agents.values(), key=lambda row: row.name)
+
+    def send_message(self, agent: str, content: str, *, sender: str = "lead") -> str:
+        if not content.strip():
+            raise ValueError("message must not be empty")
+        with self._lock:
+            row = self._get(agent)
+            message = AgentMessage(
+                id=uuid.uuid4().hex,
+                sender=sender,
+                recipient=agent,
+                content=content,
+                created_at=datetime.now(UTC).isoformat(),
+            )
+            row.messages.append(message)
+            worker = self._workers.get(agent)
+            if worker is not None and agent not in self._threads:
+                row.status = AgentStatus.RUNNING
+                thread = threading.Thread(
+                    target=self._run_worker,
+                    args=(agent, worker),
+                    daemon=True,
+                )
+                self._threads[agent] = thread
+                thread.start()
+            return message.id
+
+    @staticmethod
+    def _run_worker(name: str, worker: Callable[[Subagent], Any]) -> None:
+        row = None
+        try:
+            row = worker(name)
+        except Exception as exc:  # noqa: BLE001 -- erros do worker são resultados, não falhas do host
+            row = exc
+        return row
+
+    def messages(self, agent: str) -> list[AgentMessage]:
+        with self._lock:
+            row = self._get(agent)
+            return list(row.messages)
+
+    def complete(self, agent: str, result: Any = None) -> Subagent:
+        with self._lock:
+            row = self._get(agent)
+            row.result = result
+            row.status = AgentStatus.INACTIVE
+            row.finished_at = datetime.now(UTC).isoformat()
+            self._threads.pop(agent, None)
+            return row
+
+    def cancel(self, agent: str, *, recursive: bool = False) -> list[str]:
+        with self._lock:
+            row = self._get(agent)
+            targets = [row]
+            if recursive:
+                prefix = agent + "/"
+                targets.extend(
+                    item for item in self._agents.values() if item.name.startswith(prefix)
+                )
+            for item in targets:
+                item.cancel_event.set()
+                if item.status is AgentStatus.RUNNING:
+                    item.status = AgentStatus.STOPPING
+            return [item.name for item in targets]
+
+    def mark(self, agent: str, status: AgentStatus) -> Subagent:
+        with self._lock:
+            row = self._get(agent)
+            row.status = status
+            return row
