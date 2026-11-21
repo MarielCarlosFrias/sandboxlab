@@ -47,8 +47,11 @@ negativos, documentação e evidência real no ambiente aplicável.
    reproduzíveis cobertos. Repositório público continua fora de âmbito.
 5. **Plataformas:** Podman rootless e Windows/WSL/WHPX reais, com skips
    explícitos quando o ambiente não existir e sem declarar validação simulada.
-6. **Jobs e auditoria:** fila SQLite, estados duráveis, quotas, recuperação de
-   crashes, concorrência, cancelamento e log append-only de decisões.
+6. **Jobs e auditoria — CONCLUÍDO:** fila SQLite, estados duráveis,
+   quotas/backpressure, recuperação de crashes, concorrência, cancelamento,
+   relatório JSON e log append-only com hash chain. API POST/GET jobs, cancel
+   e eventos integrada. Evidência: 412 testes passados e 3 skips; 27 testes
+   focados no runner/endpoints.
 7. **SDK e políticas:** ferramentas tipadas, scopes de ficheiros/rede/processos,
    allow/ask/deny e exceções de uma só operação com auditoria.
 8. **Orquestração:** scheduler com fusos, goals persistentes e subagentes com

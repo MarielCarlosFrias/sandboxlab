@@ -13,11 +13,19 @@ from __future__ import annotations
 import json
 import secrets
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from ..core.job_runner import JobRunner
+from ..core.jobs import (
+    InvalidTransitionError,
+    JobNotFoundError,
+    JobStore,
+    QuotaExceededError,
+)
 from ..core.models import MAX_TIMEOUT_S, MIN_TIMEOUT_S, NetworkMode
 
 
@@ -83,17 +91,75 @@ def _header_token(
     return x_api_token or ""
 
 
-def create_app() -> FastAPI:
+def create_app(*, job_runner: JobRunner | None = None) -> FastAPI:
+    token = get_or_create_token()
+    if job_runner is None:
+        from ..core.config import data_dir
+
+        job_runner = JobRunner(JobStore(data_dir() / "jobs.db"))
+    runner = job_runner
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        try:
+            yield
+        finally:
+            # Closing the scheduler does not claim that a blocking core_run
+            # stopped. Its durable running row is recoverable on next startup.
+            runner.close()
+
     app = FastAPI(
         title="SandboxLab API",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=lifespan,
     )
-    token = get_or_create_token()
+    app.state.job_runner = runner
 
     def auth(supplied: str = Depends(_header_token)) -> None:
         _check_token(supplied, token)
+
+    @app.post("/jobs", status_code=202, dependencies=[Depends(auth)])
+    def post_job(body: RunAPIRequest) -> dict:
+        from ..core.models import RunRequest
+
+        kwargs = body.model_dump(exclude={"run_id"}, exclude_none=True)
+        try:
+            request = RunRequest(**kwargs)
+            job = runner.submit(request)
+        except ValidationError as exc:
+            raise HTTPException(400, f"Pedido de execução inválido: {exc}") from exc
+        except QuotaExceededError as exc:
+            raise HTTPException(429, str(exc)) from exc
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        # submit returns the durable queued snapshot. Later transitions are
+        # intentionally observed through GET rather than racing this response.
+        return job.to_dict()
+
+    @app.get("/jobs/{job_id}", dependencies=[Depends(auth)])
+    def get_job(job_id: str) -> dict:
+        try:
+            return runner.get(job_id).to_dict()
+        except JobNotFoundError as exc:
+            raise HTTPException(404, f"Job '{job_id}' não existe.") from exc
+
+    @app.post("/jobs/{job_id}/cancel", dependencies=[Depends(auth)])
+    def post_job_cancel(job_id: str) -> dict:
+        try:
+            return runner.cancel(job_id, reason="cancelled through API").to_dict()
+        except JobNotFoundError as exc:
+            raise HTTPException(404, f"Job '{job_id}' não existe.") from exc
+        except InvalidTransitionError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.get("/jobs/{job_id}/events", dependencies=[Depends(auth)])
+    def get_job_events(job_id: str) -> list[dict]:
+        try:
+            return [event.to_dict() for event in runner.events(job_id)]
+        except JobNotFoundError as exc:
+            raise HTTPException(404, f"Job '{job_id}' não existe.") from exc
 
     @app.post("/run", dependencies=[Depends(auth)])
     def post_run(body: RunAPIRequest) -> dict:
