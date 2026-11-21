@@ -71,7 +71,7 @@ _GENESIS_HASH = "0" * 64
 
 def _seconds(value: Any, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{name} must be a finite positive number")
+        raise TypeError(f"{name} must be a finite positive number")
     result = float(value)
     if not math.isfinite(result) or result <= 0:
         raise ValueError(f"{name} must be a finite positive number")
