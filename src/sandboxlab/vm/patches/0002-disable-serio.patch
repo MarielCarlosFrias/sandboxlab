@@ -1,0 +1,12 @@
+--- a/drivers/input/serio/Kconfig
++++ b/drivers/input/serio/Kconfig
+@@ -3,7 +3,7 @@
+ # Input core configuration
+ #
+ config SERIO
+ 	tristate "Serial I/O support"
+-	default y
++	default n
+ 	help
+ 	  Say Yes here if you have any input device that uses serial I/O to
+ 	  communicate with the system. This includes the

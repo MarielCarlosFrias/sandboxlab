@@ -362,6 +362,48 @@ def test_vsock_recv_recovers_after_malformed_line():
     assert not agent.closed
 
 
+def test_minimal_profile_appends_dynamic_tsc(tmp_path, monkeypatch):
+    monkeypatch.setattr(qemu, "_host_tsc_khz", lambda: 3100000)
+    image = tmp_path / "image"
+    image.mkdir()
+    (image / "vmlinuz").write_bytes(b"KERNEL")
+    (image / "initrd.img").write_bytes(b"INITRD")
+    (image / "image.json").write_text('{"kernel_profile":"minimal"}')
+    req = RunRequest(binary=tmp_path / "prog")
+    req.binary.write_bytes(b"x")
+    cmd = qemu.build_qemu_command(
+        req,
+        qemu._ctx_for(tmp_path),
+        Profile(name="vm-paranoico"),
+        Capabilities(vm_accel="kvm", vm_installed=True),
+        image,
+        3,
+    )
+    append = cmd[cmd.index("-append") + 1]
+    assert "tsc_early_khz=3100000" in append
+
+
+def test_standard_profile_does_not_append_tsc(tmp_path, monkeypatch):
+    monkeypatch.setattr(qemu, "_host_tsc_khz", lambda: 3100000)
+    image = tmp_path / "image"
+    image.mkdir()
+    (image / "vmlinuz").write_bytes(b"KERNEL")
+    (image / "initrd.img").write_bytes(b"INITRD")
+    (image / "image.json").write_text('{"kernel_profile":"standard"}')
+    req = RunRequest(binary=tmp_path / "prog")
+    req.binary.write_bytes(b"x")
+    cmd = qemu.build_qemu_command(
+        req,
+        qemu._ctx_for(tmp_path),
+        Profile(name="vm-paranoico"),
+        Capabilities(vm_accel="kvm", vm_installed=True),
+        image,
+        3,
+    )
+    append = cmd[cmd.index("-append") + 1]
+    assert "tsc_early_khz" not in append
+
+
 def test_vsock_send_honors_cancellation():
     event = threading.Event()
 

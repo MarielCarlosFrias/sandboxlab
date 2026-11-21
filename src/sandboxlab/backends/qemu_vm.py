@@ -84,6 +84,32 @@ def initrd_path(img: Path) -> Path:
     return img / "initrd.img"
 
 
+def _host_tsc_khz() -> int | None:
+    """Best-effort host TSC frequency in kHz for the minimal kernel."""
+    if os.name != "posix":
+        return None
+    try:
+        text = Path("/proc/cpuinfo").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.lower().startswith("cpu mhz"):
+            try:
+                mhz = float(line.split(":", 1)[1].strip())
+            except (ValueError, IndexError):
+                return None
+            return round(mhz * 1000) if mhz > 0 else None
+    return None
+
+
+def _image_kernel_profile(img: Path) -> str:
+    try:
+        data = json.loads((img / "image.json").read_text(encoding="utf-8"))
+        return str(data.get("kernel_profile", "standard"))
+    except (OSError, ValueError):
+        return "standard"
+
+
 def build_qemu_command(
     req: RunRequest,
     ctx: RunContext,
@@ -110,6 +136,14 @@ def build_qemu_command(
         vsock_device = f"vhost-vsock-pci,guest-cid={guest_cid}"
 
     append = "console=ttyS0 quiet rdinit=/init"
+    if _image_kernel_profile(img) == "minimal":
+        tsc_khz = _host_tsc_khz()
+        if tsc_khz is None:
+            raise IsolationUnavailableError(
+                "Não consegui determinar a frequência TSC do host para a imagem "
+                "minimal. Usa a imagem de kernel completa."
+            )
+        append += f" tsc_early_khz={tsc_khz}"
     if ninep_mounts is not None:
         if set(ninep_mounts) != set(_NINEP_TAGS):
             raise InternalError(

@@ -929,6 +929,7 @@ def build_local_image(
     dest_base: Path | None = None,
     kernel: Path | None = None,
     force: bool = False,
+    kernel_profile: str | None = None,
 ) -> Path:
     """Build offline in staging and atomically install a reproducible image."""
     for tool in _REQUIRED_TOOLS:
@@ -1006,6 +1007,8 @@ def build_local_image(
             busybox_bytes=busybox_bytes,
             kernel_release=release,
             source_hashes=source_hashes,
+            kernel_profile=kernel_profile
+            or os.environ.get("SANDBOXLAB_VM_KERNEL_PROFILE", "standard"),
         )
         verify_image_integrity(staging)
         return activate_staged_image(staging, dest, replace=True)
@@ -1033,8 +1036,13 @@ def _write_manifest(
     busybox_bytes: bytes | None = None,
     kernel_release: str | None = None,
     source_hashes: dict[str, str] | None = None,
+    kernel_profile: str = "standard",
 ) -> None:
     """Write canonical image.json, CycloneDX sbom.json and SHA256SUMS."""
+    if kernel_profile not in ("standard", "minimal"):
+        raise IsolationUnavailableError(
+            f"Perfil de kernel desconhecido: {kernel_profile!r}."
+        )
     modules = modules or []
     _validate_version(version)
     names = [_validate_module_name(name) for name, _ in modules]
@@ -1064,6 +1072,7 @@ def _write_manifest(
         # otherwise identical builds differ and was never used to select KVM.
         "accel": "auto",
         "layout": "initramfs+host-kernel (sem rootfs Alpine; D23)",
+        "kernel_profile": kernel_profile,
         "vsock": vsock,
         "9p": ninep,
         "guest_modules": names,

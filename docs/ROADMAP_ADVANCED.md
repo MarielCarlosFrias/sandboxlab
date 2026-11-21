@@ -36,8 +36,10 @@ negativos, documentação e evidência real no ambiente aplicável.
    bundles e runtimes dinâmicos/Python por 9p read-only, sem limite de 8 MB,
    fallback explícito VFAT/vsock, relatório de transporte/mounts e prova EROFS.
    Evidência: 391 testes passados e 3 skips; selftest 12/12, Python dinâmico e
-   bundle com imports/dados reais. Métricas no guest e boot abaixo de 1,5 s
-   continuam pendentes; opções ACPI/loglevel/PMU não melhoraram o boot.
+   bundle com imports/dados reais. A imagem `minimal` também passa o selftest
+   12/12 e runtime/bundle. Benchmark oficial vm_boot.p95=1836,8 ms: meta de
+   1500 ms continua PENDENTE; opções ACPI/loglevel/PMU não melhoraram o boot.
+   Detalhes reproduzíveis em docs/MINIMAL_KERNEL.md.
 4. **Cadeia de fornecimento — CONCLUÍDA:** manifesto canónico e SBOM,
    initramfs reproduzível, assinatura/verificação minisign com chaves locais,
    instalação/atualização/remoção com staging e rollback. Evidência: 398 testes
