@@ -39,7 +39,9 @@ negativos, documentação e evidência real no ambiente aplicável.
    bundle com imports/dados reais. A imagem `minimal` também passa o selftest
    12/12 e runtime/bundle. Benchmark oficial vm_boot.p95=1836,8 ms: meta de
    1500 ms continua PENDENTE; opções ACPI/loglevel/PMU não melhoraram o boot.
-   Detalhes reproduzíveis em docs/MINIMAL_KERNEL.md.
+   Detalhes reproduzíveis em docs/MINIMAL_KERNEL.md. A alternativa arquitetural
+   de warm-pool/snapshots e os seus critérios de segurança estão documentados
+   em docs/VM_WARM_POOL_DESIGN.md; não está ativada nem medida.
 4. **Cadeia de fornecimento — CONCLUÍDA:** manifesto canónico e SBOM,
    initramfs reproduzível, assinatura/verificação minisign com chaves locais,
    instalação/atualização/remoção com staging e rollback. Evidência: 398 testes
