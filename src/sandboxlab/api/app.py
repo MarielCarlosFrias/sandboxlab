@@ -27,6 +27,20 @@ from ..core.jobs import (
     QuotaExceededError,
 )
 from ..core.models import MAX_TIMEOUT_S, MIN_TIMEOUT_S, NetworkMode
+from ..policy import Action, ApprovalManager, Policy
+
+
+class PolicyEvaluationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Action
+    path: str | None = None
+    host: str | None = None
+    port: int | None = Field(default=None, ge=1, le=65535)
+
+
+class ApprovalCreateRequest(PolicyEvaluationRequest):
+    ttl_s: float | None = Field(default=None, gt=0, le=3600)
 
 
 class RunAPIRequest(BaseModel):
@@ -91,10 +105,16 @@ def _header_token(
     return x_api_token or ""
 
 
-def create_app(*, job_runner: JobRunner | None = None) -> FastAPI:
+def create_app(
+    *,
+    job_runner: JobRunner | None = None,
+    policy: Policy | None = None,
+    approval_manager: ApprovalManager | None = None,
+) -> FastAPI:
     from ..core.config import data_dir
 
     token = get_or_create_token()
+    approvals = approval_manager or ApprovalManager(policy)
     if job_runner is None:
         from ..core.config import data_dir
 
@@ -118,9 +138,73 @@ def create_app(*, job_runner: JobRunner | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.job_runner = runner
+    app.state.approval_manager = approvals
 
     def auth(supplied: str = Depends(_header_token)) -> None:
         _check_token(supplied, token)
+
+    @app.post("/policy/evaluate", dependencies=[Depends(auth)])
+    def evaluate_policy(body: PolicyEvaluationRequest) -> dict:
+        decision = approvals.policy.evaluate(
+            body.action, path=body.path, host=body.host, port=body.port
+        )
+        return {"decision": decision.value}
+
+    @app.post("/policy/approvals", status_code=201, dependencies=[Depends(auth)])
+    def request_approval(body: ApprovalCreateRequest) -> dict:
+        from ..policy import ApprovalDeniedError
+
+        try:
+            request = approvals.request(
+                body.action,
+                path=body.path,
+                host=body.host,
+                port=body.port,
+                ttl_s=body.ttl_s,
+            )
+        except ApprovalDeniedError as exc:
+            raise HTTPException(403, str(exc)) from exc
+        return {
+            "id": request.id,
+            "action": request.action.value,
+            "path": request.path,
+            "host": request.host,
+            "port": request.port,
+            "created_at": request.created_at,
+            "expires_at": request.expires_at,
+            "status": request.status.value,
+        }
+
+    @app.get("/policy/approvals/{request_id}", dependencies=[Depends(auth)])
+    def get_approval(request_id: str) -> dict:
+        request = approvals.get(request_id)
+        if request is None:
+            raise HTTPException(404, "Pedido de aprovação não encontrado.")
+        return {
+            "id": request.id,
+            "action": request.action.value,
+            "path": request.path,
+            "host": request.host,
+            "port": request.port,
+            "created_at": request.created_at,
+            "expires_at": request.expires_at,
+            "status": request.status.value,
+        }
+
+    @app.post("/policy/approvals/{request_id}/approve", dependencies=[Depends(auth)])
+    def approve_approval(request_id: str) -> dict:
+        if not approvals.approve(request_id):
+            raise HTTPException(409, "Pedido inexistente, expirado ou já consumido.")
+        return {"id": request_id, "approved": True}
+
+    @app.post("/policy/approvals/{request_id}/consume", dependencies=[Depends(auth)])
+    def consume_approval(
+        request_id: str, body: PolicyEvaluationRequest | None = None
+    ) -> dict:
+        kwargs = body.model_dump() if body is not None else {}
+        if not approvals.consume(request_id, **kwargs):
+            raise HTTPException(409, "Pedido inexistente, inválido ou já consumido.")
+        return {"id": request_id, "consumed": True}
 
     @app.post("/jobs", status_code=202, dependencies=[Depends(auth)])
     def post_job(body: RunAPIRequest) -> dict:
