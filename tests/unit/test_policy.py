@@ -60,10 +60,21 @@ def test_host_port_scope_and_ask_precedence():
             PolicyRule(Action.NETWORK, Decision.ASK, host="api.example.test"),
         )
     )
-    assert policy.evaluate(Action.NETWORK, host="API.EXAMPLE.TEST.", port=443) is Decision.ASK
-    assert policy.evaluate(Action.NETWORK, host="other.example.test", port=443) is Decision.ALLOW
-    assert policy.evaluate(Action.NETWORK, host="other.example.test", port=80) is Decision.DENY
-    assert policy.evaluate(Action.NETWORK, host="example.test", port=443) is Decision.DENY
+    assert (
+        policy.evaluate(Action.NETWORK, host="API.EXAMPLE.TEST.", port=443)
+        is Decision.ASK
+    )
+    assert (
+        policy.evaluate(Action.NETWORK, host="other.example.test", port=443)
+        is Decision.ALLOW
+    )
+    assert (
+        policy.evaluate(Action.NETWORK, host="other.example.test", port=80)
+        is Decision.DENY
+    )
+    assert (
+        policy.evaluate(Action.NETWORK, host="example.test", port=443) is Decision.DENY
+    )
 
 
 @pytest.mark.parametrize(
@@ -96,7 +107,9 @@ def test_json_relative_scope_uses_explicit_base(tmp_path):
         ),
         base_path=tmp_path,
     )
-    assert policy.evaluate(Action.READ, path=tmp_path / "scope" / "file") is Decision.ALLOW
+    assert (
+        policy.evaluate(Action.READ, path=tmp_path / "scope" / "file") is Decision.ALLOW
+    )
     assert policy.evaluate(Action.READ, path=tmp_path / "elsewhere") is Decision.DENY
 
 

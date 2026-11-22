@@ -79,7 +79,9 @@ def _parse_start(value: str) -> tuple[datetime, str]:
     raise ScheduleError("DTSTART must use Z or TZID")
 
 
-def _ints(value: str, low: int, high: int, *, allow_zero: bool = True) -> tuple[int, ...]:
+def _ints(
+    value: str, low: int, high: int, *, allow_zero: bool = True
+) -> tuple[int, ...]:
     result = []
     for item in value.split(","):
         try:
@@ -164,17 +166,46 @@ class RRule:
         until = values.pop("UNTIL", None)
         until_dt = _dt(until).astimezone(UTC) if until else None
         byhour = _ints(values.pop("BYHOUR", ""), 0, 23) if "BYHOUR" in values else ()
-        byminute = _ints(values.pop("BYMINUTE", ""), 0, 59) if "BYMINUTE" in values else ()
-        bysecond = _ints(values.pop("BYSECOND", ""), 0, 59) if "BYSECOND" in values else ()
+        byminute = (
+            _ints(values.pop("BYMINUTE", ""), 0, 59) if "BYMINUTE" in values else ()
+        )
+        bysecond = (
+            _ints(values.pop("BYSECOND", ""), 0, 59) if "BYSECOND" in values else ()
+        )
         byday = _days(values.pop("BYDAY")) if "BYDAY" in values else ()
-        bymonthday = _ints(values.pop("BYMONTHDAY"), -31, 31, allow_zero=False) if "BYMONTHDAY" in values else ()
-        byweekno = _ints(values.pop("BYWEEKNO"), -53, 53, allow_zero=False) if "BYWEEKNO" in values else ()
-        byyearday = _ints(values.pop("BYYEARDAY"), -366, 366, allow_zero=False) if "BYYEARDAY" in values else ()
-        bysetpos = _ints(values.pop("BYSETPOS"), -31, 31, allow_zero=False) if "BYSETPOS" in values else ()
+        bymonthday = (
+            _ints(values.pop("BYMONTHDAY"), -31, 31, allow_zero=False)
+            if "BYMONTHDAY" in values
+            else ()
+        )
+        byweekno = (
+            _ints(values.pop("BYWEEKNO"), -53, 53, allow_zero=False)
+            if "BYWEEKNO" in values
+            else ()
+        )
+        byyearday = (
+            _ints(values.pop("BYYEARDAY"), -366, 366, allow_zero=False)
+            if "BYYEARDAY" in values
+            else ()
+        )
+        bysetpos = (
+            _ints(values.pop("BYSETPOS"), -31, 31, allow_zero=False)
+            if "BYSETPOS" in values
+            else ()
+        )
         if values:
             raise ScheduleError(f"unsupported RRULE keys: {sorted(values)}")
         if freq in ("MINUTELY", "HOURLY") and any(
-            (byhour, byminute, bysecond, byday, bymonthday, byweekno, byyearday, bysetpos)
+            (
+                byhour,
+                byminute,
+                bysecond,
+                byday,
+                bymonthday,
+                byweekno,
+                byyearday,
+                bysetpos,
+            )
         ):
             raise ScheduleError("MINUTELY and HOURLY accept no BY parts")
         if byweekno and freq != "YEARLY":
@@ -185,7 +216,10 @@ class RRule:
             raise ScheduleError("BYMONTHDAY requires MONTHLY or YEARLY")
         if bysetpos and freq not in ("MONTHLY", "YEARLY"):
             raise ScheduleError("BYSETPOS requires MONTHLY or YEARLY")
-        if any(ordinal is not None for _, ordinal in byday) and freq not in ("MONTHLY", "YEARLY"):
+        if any(ordinal is not None for _, ordinal in byday) and freq not in (
+            "MONTHLY",
+            "YEARLY",
+        ):
             raise ScheduleError("ordinal BYDAY requires MONTHLY or YEARLY")
         if byweekno and any(ordinal is not None for _, ordinal in byday):
             raise ScheduleError("ordinal BYDAY cannot combine with BYWEEKNO")
@@ -210,7 +244,12 @@ class RRule:
         hours = self.byhour or (self.start.hour,)
         minutes = self.byminute or (self.start.minute,)
         seconds = self.bysecond or (self.start.second,)
-        return [day.replace(hour=h, minute=m, second=s) for h in hours for m in minutes for s in seconds]
+        return [
+            day.replace(hour=h, minute=m, second=s)
+            for h in hours
+            for m in minutes
+            for s in seconds
+        ]
 
     def _matches_day(self, day: datetime) -> bool:
         if self.byday and day.weekday() not in {weekday for weekday, _ in self.byday}:
@@ -237,32 +276,58 @@ class RRule:
                 yield self._times(current) if self._matches_day(current) else []
                 current += timedelta(days=self.interval)
         elif freq == "WEEKLY":
-            monday = self.start.replace(tzinfo=None) - timedelta(days=self.start.weekday())
+            monday = self.start.replace(tzinfo=None) - timedelta(
+                days=self.start.weekday()
+            )
             while True:
                 days = [monday + timedelta(days=i) for i in range(7)]
-                yield [time for day in days for time in self._times(day) if self._matches_day(day)]
+                yield [
+                    time
+                    for day in days
+                    for time in self._times(day)
+                    if self._matches_day(day)
+                ]
                 monday += timedelta(weeks=self.interval)
         elif freq == "MONTHLY":
             year, month = self.start.year, self.start.month
             while True:
                 days = _month_days(year, month, self.byday)
-                yield [time for day in days for time in self._times(day) if self._matches_day(day)]
+                yield [
+                    time
+                    for day in days
+                    for time in self._times(day)
+                    if self._matches_day(day)
+                ]
                 year, month = (year + (month == 12), 1 if month == 12 else month + 1)
-                if (year - self.start.year) * 12 + month - self.start.month >= self.interval:
+                if (
+                    year - self.start.year
+                ) * 12 + month - self.start.month >= self.interval:
                     for _ in range(self.interval - 1):
-                        year, month = (year + (month == 12), 1 if month == 12 else month + 1)
+                        year, month = (
+                            year + (month == 12),
+                            1 if month == 12 else month + 1,
+                        )
         else:  # YEARLY
             year = self.start.year
             while True:
                 days = _year_days(year, self.byday)
-                yield [time for day in days for time in self._times(day) if self._matches_day(day)]
+                yield [
+                    time
+                    for day in days
+                    for time in self._times(day)
+                    if self._matches_day(day)
+                ]
                 year += self.interval
 
     def _occurrences(self, after: datetime) -> Iterator[Occurrence]:
         if after.tzinfo is not None:
             after = after.astimezone(ZoneInfo(self.zone)).replace(tzinfo=None)
         if self.freq in ("MINUTELY", "HOURLY"):
-            delta = timedelta(minutes=self.interval) if self.freq == "MINUTELY" else timedelta(hours=self.interval)
+            delta = (
+                timedelta(minutes=self.interval)
+                if self.freq == "MINUTELY"
+                else timedelta(hours=self.interval)
+            )
             current = self.start.replace(tzinfo=None)
             while current <= after:
                 current += delta
@@ -277,7 +342,9 @@ class RRule:
                 self._period_days(self.start.replace(tzinfo=None), self.freq), 1
             ):
                 if period > 10000:
-                    raise ScheduleError("rule produced no occurrence in a reasonable interval")
+                    raise ScheduleError(
+                        "rule produced no occurrence in a reasonable interval"
+                    )
                 days = sorted(days)
                 if self.bysetpos:
                     days = [
@@ -316,7 +383,9 @@ class RRule:
                 return occurrence
             return None
         for index, occurrence in enumerate(
-            self._occurrences(self.start.replace(tzinfo=None) - timedelta(microseconds=1)),
+            self._occurrences(
+                self.start.replace(tzinfo=None) - timedelta(microseconds=1)
+            ),
             1,
         ):
             if self.count is not None and index > self.count:
@@ -326,7 +395,6 @@ class RRule:
             if occurrence.utc > after_utc:
                 return occurrence
         return None
-
 
     def latest_due(self, after: datetime | None, now: datetime) -> Occurrence | None:
         if now.tzinfo is None:
@@ -359,7 +427,9 @@ class RRule:
             return None
         latest = None
         for index, occurrence in enumerate(
-            self._occurrences(self.start.replace(tzinfo=None) - timedelta(microseconds=1)),
+            self._occurrences(
+                self.start.replace(tzinfo=None) - timedelta(microseconds=1)
+            ),
             1,
         ):
             if self.count is not None and index > self.count:
@@ -374,21 +444,30 @@ class RRule:
         return latest
 
 
-
-
 def _monthday_match(day: datetime, values: tuple[int, ...]) -> bool:
     last = calendar.monthrange(day.year, day.month)[1]
-    return any(value > 0 and day.day == value or value < 0 and day.day == last + value + 1 for value in values)
+    return any(
+        value > 0 and day.day == value or value < 0 and day.day == last + value + 1
+        for value in values
+    )
 
 
 def _yearday_match(day: datetime, values: tuple[int, ...]) -> bool:
     last = 366 if calendar.isleap(day.year) else 365
     ordinal = day.timetuple().tm_yday
-    return any(value > 0 and ordinal == value or value < 0 and ordinal == last + value + 1 for value in values)
+    return any(
+        value > 0 and ordinal == value or value < 0 and ordinal == last + value + 1
+        for value in values
+    )
 
 
-def _month_days(year: int, month: int, rules: tuple[tuple[int, int | None], ...]) -> list[datetime]:
-    days = [datetime(year, month, day) for day in range(1, calendar.monthrange(year, month)[1] + 1)]
+def _month_days(
+    year: int, month: int, rules: tuple[tuple[int, int | None], ...]
+) -> list[datetime]:
+    days = [
+        datetime(year, month, day)
+        for day in range(1, calendar.monthrange(year, month)[1] + 1)
+    ]
     if not rules:
         return days
     result = []
@@ -404,7 +483,10 @@ def _month_days(year: int, month: int, rules: tuple[tuple[int, int | None], ...]
 
 
 def _year_days(year: int, rules: tuple[tuple[int, int | None], ...]) -> list[datetime]:
-    days = [datetime(year, 1, 1) + timedelta(days=i) for i in range(366 if calendar.isleap(year) else 365)]
+    days = [
+        datetime(year, 1, 1) + timedelta(days=i)
+        for i in range(366 if calendar.isleap(year) else 365)
+    ]
     if not rules:
         return days
     result = []
@@ -511,21 +593,30 @@ class Scheduler:
     @staticmethod
     def _from_row(row: sqlite3.Row) -> ScheduledTask:
         return ScheduledTask(
-            id=row["id"], title=row["title"], prompt=row["prompt"], rrule=row["rrule"],
-            target=row["target"], status=TaskStatus(row["status"]),
-            created_at=row["created_at"], updated_at=row["updated_at"],
+            id=row["id"],
+            title=row["title"],
+            prompt=row["prompt"],
+            rrule=row["rrule"],
+            target=row["target"],
+            status=TaskStatus(row["status"]),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
             next_scheduled_at=row["next_scheduled_at"],
             next_scheduled_local=row["next_scheduled_local"],
             last_delivered_at=row["last_delivered_at"],
         )
 
     def _get(self, connection: sqlite3.Connection, task_id: str) -> ScheduledTask:
-        row = connection.execute("SELECT * FROM scheduled_tasks WHERE id = ?", (task_id,)).fetchone()
+        row = connection.execute(
+            "SELECT * FROM scheduled_tasks WHERE id = ?", (task_id,)
+        ).fetchone()
         if row is None:
             raise ScheduleNotFoundError(task_id)
         return self._from_row(row)
 
-    def create(self, title: str, prompt: str, rrule: str, *, target: str = "this_session") -> ScheduledTask:
+    def create(
+        self, title: str, prompt: str, rrule: str, *, target: str = "this_session"
+    ) -> ScheduledTask:
         if not title.strip() or len(title) > 120:
             raise ScheduleError("title must have 1-120 characters")
         if not prompt.strip():
@@ -547,8 +638,15 @@ class Scheduler:
                 ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)
                 """,
                 (
-                    task_id, title.strip(), prompt, rrule, target, now, now,
-                    first.utc.isoformat(), first.local.isoformat(),
+                    task_id,
+                    title.strip(),
+                    prompt,
+                    rrule,
+                    target,
+                    now,
+                    now,
+                    first.utc.isoformat(),
+                    first.local.isoformat(),
                 ),
             )
             return self._get(connection, task_id)
@@ -594,7 +692,9 @@ class Scheduler:
 
     def delete(self, task_id: str) -> None:
         with self._connection() as connection:
-            result = connection.execute("DELETE FROM scheduled_tasks WHERE id = ?", (task_id,))
+            result = connection.execute(
+                "DELETE FROM scheduled_tasks WHERE id = ?", (task_id,)
+            )
             if result.rowcount == 0:
                 raise ScheduleNotFoundError(task_id)
 
@@ -613,7 +713,12 @@ class Scheduler:
                 with self._connection() as connection:
                     connection.execute(
                         "UPDATE scheduled_tasks SET next_scheduled_at = ?, next_scheduled_local = ?, updated_at = ? WHERE id = ?",
-                        (occurrence.utc.isoformat(), occurrence.local.isoformat(), self._now().isoformat(), task.id),
+                        (
+                            occurrence.utc.isoformat(),
+                            occurrence.local.isoformat(),
+                            self._now().isoformat(),
+                            task.id,
+                        ),
                     )
             due.append(ScheduledOccurrence(task, occurrence))
         return due
@@ -636,7 +741,14 @@ class Scheduler:
                 UPDATE scheduled_tasks SET last_delivered_at = ?, next_scheduled_at = ?,
                     next_scheduled_local = ?, status = ?, updated_at = ? WHERE id = ?
                 """,
-                (task.next_scheduled_at, next_utc, next_local, status.value, self._now().isoformat(), task_id),
+                (
+                    task.next_scheduled_at,
+                    next_utc,
+                    next_local,
+                    status.value,
+                    self._now().isoformat(),
+                    task_id,
+                ),
             )
             return self._get(connection, task_id)
 

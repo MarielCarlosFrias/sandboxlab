@@ -59,7 +59,9 @@ def _action(value: Action | str) -> Action:
 
 def _port(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
-        raise PolicyConfigError(f"port must be an integer between 1 and 65535: {value!r}")
+        raise PolicyConfigError(
+            f"port must be an integer between 1 and 65535: {value!r}"
+        )
     return value
 
 
@@ -127,7 +129,9 @@ class PolicyRule:
             scope = Path(self.path)
             if path != scope and scope not in path.parents:
                 return False
-        if self.host is not None and (host is None or not host_matches(self.host, host)):
+        if self.host is not None and (
+            host is None or not host_matches(self.host, host)
+        ):
             return False
         return self.port is None or self.port == port
 
@@ -175,7 +179,10 @@ class Policy:
 
     @classmethod
     def from_json(
-        cls, raw: str | bytes | bytearray, *, base_path: str | os.PathLike[str] | None = None
+        cls,
+        raw: str | bytes | bytearray,
+        *,
+        base_path: str | os.PathLike[str] | None = None,
     ) -> Self:
         def no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
             result = {}
@@ -189,7 +196,9 @@ class Policy:
             raise PolicyConfigError(f"Invalid JSON number: {value}")
 
         try:
-            data = json.loads(raw, object_pairs_hook=no_duplicates, parse_constant=no_constant)
+            data = json.loads(
+                raw, object_pairs_hook=no_duplicates, parse_constant=no_constant
+            )
         except PolicyConfigError:
             raise
         except (ValueError, UnicodeError) as exc:

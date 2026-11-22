@@ -18,9 +18,13 @@ class PathGuard:
         try:
             info = root_path.lstat()
         except OSError as exc:
-            raise PathSecurityError(f"Cannot inspect guard root {root_path}: {exc}") from exc
+            raise PathSecurityError(
+                f"Cannot inspect guard root {root_path}: {exc}"
+            ) from exc
         if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-            raise PathSecurityError("Guard root must be a real directory, not a symlink")
+            raise PathSecurityError(
+                "Guard root must be a real directory, not a symlink"
+            )
         self.root = root_path
         self._root_identity = (info.st_dev, info.st_ino)
 
@@ -69,4 +73,6 @@ class PathGuard:
             or not stat.S_ISDIR(info.st_mode)
             or (info.st_dev, info.st_ino) != self._root_identity
         ):
-            raise PathSecurityError("Guard root was replaced or is no longer a real directory")
+            raise PathSecurityError(
+                "Guard root was replaced or is no longer a real directory"
+            )

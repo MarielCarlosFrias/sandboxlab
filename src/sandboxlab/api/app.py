@@ -427,7 +427,6 @@ def create_app(
         except SubagentNotFoundError as exc:
             raise HTTPException(404, "Subagente não encontrado.") from exc
 
-
     @app.post("/jobs", status_code=202, dependencies=[Depends(auth)])
     def post_job(body: RunAPIRequest) -> dict:
         from ..core.models import RunRequest

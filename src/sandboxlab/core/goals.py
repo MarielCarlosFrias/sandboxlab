@@ -137,7 +137,9 @@ class GoalStore:
         )
 
     def _get(self, connection: sqlite3.Connection, goal_id: str) -> Goal:
-        row = connection.execute("SELECT * FROM goals WHERE id = ?", (goal_id,)).fetchone()
+        row = connection.execute(
+            "SELECT * FROM goals WHERE id = ?", (goal_id,)
+        ).fetchone()
         if row is None:
             raise GoalNotFoundError(goal_id)
         return self._from_row(row)

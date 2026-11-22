@@ -34,7 +34,10 @@ DEFAULT_CHUNK_SIZE = 64 * 1024
 _ID_RE = re.compile(r"[0-9a-f]{32}\Z")
 _MIME_RE = re.compile(r"[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+")
 _WINDOWS_RESERVED = {
-    "CON", "PRN", "AUX", "NUL",
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
     *(f"COM{number}" for number in range(1, 10)),
     *(f"LPT{number}" for number in range(1, 10)),
 }
@@ -70,7 +73,10 @@ def _utc_now() -> str:
 
 def _json_text(value: Mapping[str, Any]) -> str:
     return json.dumps(
-        value, ensure_ascii=False, allow_nan=False, sort_keys=True,
+        value,
+        ensure_ascii=False,
+        allow_nan=False,
+        sort_keys=True,
         separators=(",", ":"),
     )
 
@@ -83,8 +89,9 @@ def sanitize_filename(name: str) -> str:
         "NFKC", name.replace("\\", "/").rsplit("/", 1)[-1]
     ).strip()
     safe = "".join(
-        character if character.isascii()
-        and (character.isalnum() or character in "._-") else "_"
+        character
+        if character.isascii() and (character.isalnum() or character in "._-")
+        else "_"
         for character in basename
     ).strip(" .")
     if not safe or not any(character.isalnum() for character in safe):
@@ -194,9 +201,7 @@ class ArtifactStore:
         self.max_size = self._positive_int("max_size", max_size, allow_none=False)
         self.max_total_size = self._positive_int("max_total_size", max_total_size)
         self.max_per_job = self._positive_int("max_per_job", max_per_job)
-        self.chunk_size = self._positive_int(
-            "chunk_size", chunk_size, allow_none=False
-        )
+        self.chunk_size = self._positive_int("chunk_size", chunk_size, allow_none=False)
         if (
             isinstance(busy_timeout_ms, bool)
             or not isinstance(busy_timeout_ms, int)
@@ -314,36 +319,56 @@ class ArtifactStore:
     @staticmethod
     def _from_row(row: sqlite3.Row) -> Artifact:
         return Artifact(
-            id=row["id"], job_id=row["job_id"], name=row["name"],
-            size=row["size"], sha256=row["sha256"], mime=row["mime"],
+            id=row["id"],
+            job_id=row["job_id"],
+            name=row["name"],
+            size=row["size"],
+            sha256=row["sha256"],
+            mime=row["mime"],
             created_at=row["created_at"],
         )
 
     @staticmethod
     def _from_audit_row(row: sqlite3.Row) -> ArtifactAuditEvent:
         return ArtifactAuditEvent(
-            id=row["id"], artifact_id=row["artifact_id"], job_id=row["job_id"],
-            action=row["action"], details=json.loads(row["details_json"]),
-            created_at=row["created_at"], previous_hash=row["previous_hash"],
+            id=row["id"],
+            artifact_id=row["artifact_id"],
+            job_id=row["job_id"],
+            action=row["action"],
+            details=json.loads(row["details_json"]),
+            created_at=row["created_at"],
+            previous_hash=row["previous_hash"],
             hash=row["hash"],
         )
 
     @staticmethod
     def _audit_hash(
-        artifact_id: str | None, job_id: str, action: str,
-        details: dict[str, Any], created_at: str, previous_hash: str,
+        artifact_id: str | None,
+        job_id: str,
+        action: str,
+        details: dict[str, Any],
+        created_at: str,
+        previous_hash: str,
     ) -> str:
-        payload = _json_text({
-            "artifact_id": artifact_id, "job_id": job_id, "action": action,
-            "details": details, "created_at": created_at,
-            "previous_hash": previous_hash,
-        })
+        payload = _json_text(
+            {
+                "artifact_id": artifact_id,
+                "job_id": job_id,
+                "action": action,
+                "details": details,
+                "created_at": created_at,
+                "previous_hash": previous_hash,
+            }
+        )
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     @staticmethod
     def _append_audit(
-        connection: sqlite3.Connection, artifact_id: str | None, job_id: str,
-        action: str, details: dict[str, Any] | None = None,
+        connection: sqlite3.Connection,
+        artifact_id: str | None,
+        job_id: str,
+        action: str,
+        details: dict[str, Any] | None = None,
     ) -> None:
         row = connection.execute(
             "SELECT hash FROM artifact_audit ORDER BY id DESC LIMIT 1"
@@ -362,8 +387,13 @@ class ArtifactStore:
             ) VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                artifact_id, job_id, action, _json_text(details), created_at,
-                previous, digest,
+                artifact_id,
+                job_id,
+                action,
+                _json_text(details),
+                created_at,
+                previous,
+                digest,
             ),
         )
 
@@ -371,7 +401,10 @@ class ArtifactStore:
         try:
             with self._transaction() as connection:
                 self._append_audit(
-                    connection, artifact_id, job_id, "upload_failed",
+                    connection,
+                    artifact_id,
+                    job_id,
+                    "upload_failed",
                     {"reason": reason},
                 )
         except Exception:
@@ -455,8 +488,13 @@ class ArtifactStore:
                 output.flush()
                 os.fsync(output.fileno())
             artifact = Artifact(
-                id=artifact_id, job_id=job_id, name=name, size=size,
-                sha256=digest.hexdigest(), mime=mime, created_at=_utc_now(),
+                id=artifact_id,
+                job_id=job_id,
+                name=name,
+                size=size,
+                sha256=digest.hexdigest(),
+                mime=mime,
+                created_at=_utc_now(),
             )
             with self._transaction() as connection:
                 if self.max_per_job is not None:
@@ -482,14 +520,24 @@ class ArtifactStore:
                     ) VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        artifact.id, artifact.job_id, artifact.name, artifact.size,
-                        artifact.sha256, artifact.mime, artifact.created_at,
+                        artifact.id,
+                        artifact.job_id,
+                        artifact.name,
+                        artifact.size,
+                        artifact.sha256,
+                        artifact.mime,
+                        artifact.created_at,
                     ),
                 )
                 self._append_audit(
-                    connection, artifact_id, job_id, "uploaded",
+                    connection,
+                    artifact_id,
+                    job_id,
+                    "uploaded",
                     {
-                        "name": name, "size": size, "sha256": artifact.sha256,
+                        "name": name,
+                        "size": size,
+                        "sha256": artifact.sha256,
                         "mime": mime,
                     },
                 )
@@ -569,14 +617,19 @@ class ArtifactStore:
                 size += len(chunk)
                 digest.update(chunk)
             if size != artifact.size or digest.hexdigest() != artifact.sha256:
-                raise ArtifactIntegrityError("artifact content failed SHA256 verification")
+                raise ArtifactIntegrityError(
+                    "artifact content failed SHA256 verification"
+                )
             stream.seek(0)
         stream = path.open("rb")
         if audit:
             try:
                 with self._transaction() as connection:
                     self._append_audit(
-                        connection, artifact_id, artifact.job_id, "downloaded",
+                        connection,
+                        artifact_id,
+                        artifact.job_id,
+                        "downloaded",
                         {"size": artifact.size, "sha256": artifact.sha256},
                     )
             except BaseException:
@@ -593,8 +646,10 @@ class ArtifactStore:
     def iter_chunks(
         self, artifact_id: str, *, chunk_size: int | None = None
     ) -> Iterator[bytes]:
-        size = self.chunk_size if chunk_size is None else self._positive_int(
-            "chunk_size", chunk_size, allow_none=False
+        size = (
+            self.chunk_size
+            if chunk_size is None
+            else self._positive_int("chunk_size", chunk_size, allow_none=False)
         )
         with self.open(artifact_id) as stream:
             while chunk := stream.read(size):
@@ -615,7 +670,10 @@ class ArtifactStore:
             if deleted != 1:
                 raise ArtifactNotFoundError(artifact_id)
             self._append_audit(
-                connection, artifact_id, artifact.job_id, "deleted",
+                connection,
+                artifact_id,
+                artifact.job_id,
+                "deleted",
                 {"name": artifact.name, "sha256": artifact.sha256},
             )
         try:
@@ -650,8 +708,12 @@ class ArtifactStore:
         previous = "0" * 64
         for event in self.audit():
             expected = self._audit_hash(
-                event.artifact_id, event.job_id, event.action, event.details,
-                event.created_at, event.previous_hash,
+                event.artifact_id,
+                event.job_id,
+                event.action,
+                event.details,
+                event.created_at,
+                event.previous_hash,
             )
             if event.previous_hash != previous or event.hash != expected:
                 return False

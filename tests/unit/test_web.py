@@ -69,12 +69,13 @@ def console(tmp_path):
 
     runner = JobRunner(jobs, autostart=False, recover=False)
     artifacts = ArtifactStore(
-        tmp_path / "artifacts", max_size=8, max_total_size=100, max_per_job=5,
+        tmp_path / "artifacts",
+        max_size=8,
+        max_total_size=100,
+        max_per_job=5,
         chunk_size=2,
     )
-    app = create_web_app(
-        job_runner=runner, artifact_store=artifacts, token=TOKEN
-    )
+    app = create_web_app(job_runner=runner, artifact_store=artifacts, token=TOKEN)
     try:
         with TestClient(app) as client:
             yield {
@@ -125,8 +126,15 @@ def test_static_dashboard_csp_and_security_headers(console):
 def test_javascript_uses_text_only_rendering_and_no_inline_handlers(console):
     source = console["client"].get("/static/app.js").text
     for forbidden in (
-        "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write",
-        "eval(", "new Function", "setTimeout(String", "?token=", "localStorage",
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "eval(",
+        "new Function",
+        "setTimeout(String",
+        "?token=",
+        "localStorage",
     ):
         assert forbidden not in source
     assert ".textContent" in source
@@ -164,14 +172,13 @@ def test_every_data_and_mutation_endpoint_requires_auth(console):
         response = client.request(method, path)
         assert response.status_code == 401, (method, path)
         assert response.headers["X-Content-Type-Options"] == "nosniff"
-        response = client.request(
-            method, path, headers={"X-API-Token": "wrong"}
-        )
+        response = client.request(method, path, headers={"X-API-Token": "wrong"})
         assert response.status_code == 401, (method, path)
     assert client.get("/jobs", headers=AUTH).status_code == 200
-    assert client.get(
-        "/jobs", headers={"Authorization": f"Bearer {TOKEN}"}
-    ).status_code == 200
+    assert (
+        client.get("/jobs", headers={"Authorization": f"Bearer {TOKEN}"}).status_code
+        == 200
+    )
 
 
 def test_jobs_show_all_states_without_host_paths(console):
@@ -179,14 +186,20 @@ def test_jobs_show_all_states_without_host_paths(console):
     assert response.status_code == 200
     jobs = response.json()
     assert {job["status"] for job in jobs} == {
-        "queued", "running", "succeeded", "failed", "cancelled"
+        "queued",
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled",
     }
     assert "/home/host" not in response.text
     assert "secret-binary" not in response.text
     assert all("request" not in job and "reason" not in job for job in jobs)
     filtered = console["client"].get("/jobs?status=running", headers=AUTH)
     assert [job["status"] for job in filtered.json()] == ["running"]
-    assert console["client"].get("/jobs?status=invalid", headers=AUTH).status_code == 400
+    assert (
+        console["client"].get("/jobs?status=invalid", headers=AUTH).status_code == 400
+    )
 
 
 def test_detail_report_projection_and_artifact_report_link(console):
@@ -243,9 +256,7 @@ def test_live_log_offsets_and_terminal_flag(console):
 
 def test_events_keep_audit_but_remove_free_form_path_reasons(console):
     client = console["client"]
-    failed = client.get(
-        f"/jobs/{console['ids']['failed']}/events", headers=AUTH
-    )
+    failed = client.get(f"/jobs/{console['ids']['failed']}/events", headers=AUTH)
     assert failed.status_code == 200
     assert len(failed.json()) == 3
     assert failed.json()[-1]["details"] == {"from": "running", "to": "failed"}
@@ -262,9 +273,7 @@ def test_cancellation_and_terminal_conflict(console):
     events = client.get(f"/jobs/{queued}/events", headers=AUTH).json()
     assert events[-1]["action"] == "cancelled"
     assert events[-1]["details"] == {}
-    terminal = client.post(
-        f"/jobs/{console['ids']['succeeded']}/cancel", headers=AUTH
-    )
+    terminal = client.post(f"/jobs/{console['ids']['succeeded']}/cancel", headers=AUTH)
     assert terminal.status_code == 409
 
 
@@ -283,9 +292,7 @@ def test_stream_upload_sanitizes_name_and_download_is_verified(console):
     assert len(artifact["sha256"]) == 64
     assert "path" not in artifact
 
-    downloaded = client.get(
-        f"/artifacts/{artifact['id']}/download", headers=AUTH
-    )
+    downloaded = client.get(f"/artifacts/{artifact['id']}/download", headers=AUTH)
     assert downloaded.status_code == 200
     assert downloaded.content == b"abc"
     assert downloaded.headers["Content-Length"] == "3"
@@ -353,16 +360,20 @@ def test_missing_resources_and_invalid_uploads_are_controlled_errors(console):
     assert client.get("/jobs/missing", headers=AUTH).status_code == 404
     assert client.get("/jobs/missing/logs", headers=AUTH).status_code == 404
     assert client.get("/jobs/missing/events", headers=AUTH).status_code == 404
-    assert client.get(
-        f"/artifacts/{'a' * 32}/download", headers=AUTH
-    ).status_code == 404
+    assert (
+        client.get(f"/artifacts/{'a' * 32}/download", headers=AUTH).status_code == 404
+    )
     job_id = console["ids"]["queued"]
-    assert client.post(
-        f"/jobs/{job_id}/artifacts", headers=AUTH, content=b"x"
-    ).status_code == 400
-    assert client.post(
-        f"/jobs/{job_id}/artifacts?name=..", headers=AUTH, content=b"x"
-    ).status_code == 400
+    assert (
+        client.post(f"/jobs/{job_id}/artifacts", headers=AUTH, content=b"x").status_code
+        == 400
+    )
+    assert (
+        client.post(
+            f"/jobs/{job_id}/artifacts?name=..", headers=AUTH, content=b"x"
+        ).status_code
+        == 400
+    )
     assert client.post(
         f"/jobs/{job_id}/artifacts?name=x.bin",
         headers={**AUTH, "Content-Type": "text/plain\r\nX-Bad: yes"},

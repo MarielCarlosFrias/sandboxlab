@@ -71,7 +71,9 @@ class FileTools:
         if isinstance(requested, bool) or not isinstance(requested, int):
             raise TypeError("max_bytes must be an integer")
         if requested <= 0 or requested > self.max_bytes:
-            raise ValueError("Per-operation max_bytes must be positive and no larger than the ceiling")
+            raise ValueError(
+                "Per-operation max_bytes must be positive and no larger than the ceiling"
+            )
         return requested
 
     def _authorize(
@@ -88,9 +90,13 @@ class FileTools:
             raise PolicyDeniedError(f"{action.value.upper()} denied for {resolved}")
         if decision is Decision.ASK:
             if self.approvals is None or approval_id is None:
-                raise ApprovalRequiredError("An explicit approved one-shot approval_id is required")
+                raise ApprovalRequiredError(
+                    "An explicit approved one-shot approval_id is required"
+                )
             if not self.approvals.consume(approval_id, action, path=resolved):
-                raise ApprovalRequiredError("Approval is missing, expired, consumed or out of scope")
+                raise ApprovalRequiredError(
+                    "Approval is missing, expired, consumed or out of scope"
+                )
         return resolved
 
     @staticmethod
@@ -98,12 +104,16 @@ class FileTools:
         before = _regular_file(path)
         if before.st_size > limit:
             raise FileLimitError(f"File exceeds {limit} bytes")
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        flags = (
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        )
         try:
             descriptor = os.open(path, flags)
         except OSError as exc:
             if path.is_symlink():
-                raise PathSecurityError(f"Symbolic links are not allowed: {path}") from exc
+                raise PathSecurityError(
+                    f"Symbolic links are not allowed: {path}"
+                ) from exc
             raise
         try:
             opened = os.fstat(descriptor)
@@ -139,8 +149,12 @@ class FileTools:
         except FileNotFoundError:
             before = None
         if expected is not None and (before is None or _signature(before) != expected):
-            raise PathSecurityError("File changed since it was read; refusing lost update")
-        descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+            raise PathSecurityError(
+                "File changed since it was read; refusing lost update"
+            )
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{path.name}.", dir=path.parent
+        )
         temporary = Path(temporary_name)
         replaced = False
         try:

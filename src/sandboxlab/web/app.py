@@ -57,7 +57,9 @@ _TERMINAL = {JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED}
 
 
 def _primitive(value: Any) -> str | int | float | bool | None:
-    return value if value is None or isinstance(value, (str, int, float, bool)) else None
+    return (
+        value if value is None or isinstance(value, (str, int, float, bool)) else None
+    )
 
 
 def _report_projection(report: Any) -> dict[str, Any] | None:
@@ -148,11 +150,15 @@ def _artifact_error(exc: ArtifactError) -> NoReturn:
     if isinstance(exc, ArtifactNotFoundError):
         raise HTTPException(404, "Artefacto não encontrado.") from exc
     if isinstance(exc, ArtifactTooLargeError):
-        raise HTTPException(413, "Artefacto excede o tamanho máximo permitido.") from exc
+        raise HTTPException(
+            413, "Artefacto excede o tamanho máximo permitido."
+        ) from exc
     if isinstance(exc, ArtifactQuotaExceededError):
         raise HTTPException(429, "Quota de artefactos excedida.") from exc
     if isinstance(exc, ArtifactIntegrityError):
-        raise HTTPException(410, "Artefacto ausente ou falhou a verificação SHA256.") from exc
+        raise HTTPException(
+            410, "Artefacto ausente ou falhou a verificação SHA256."
+        ) from exc
     if isinstance(exc, InvalidArtifactNameError):
         raise HTTPException(400, "Nome de artefacto inválido.") from exc
     raise HTTPException(500, "Falha no armazenamento de artefactos.") from exc
@@ -273,8 +279,16 @@ def create_app(
         if offset == 0 and not stdout and not stderr and isinstance(job.report, dict):
             output = job.report.get("output")
             if isinstance(output, dict):
-                stdout = output.get("stdout") if isinstance(output.get("stdout"), str) else ""
-                stderr = output.get("stderr") if isinstance(output.get("stderr"), str) else ""
+                stdout = (
+                    output.get("stdout")
+                    if isinstance(output.get("stdout"), str)
+                    else ""
+                )
+                stderr = (
+                    output.get("stderr")
+                    if isinstance(output.get("stderr"), str)
+                    else ""
+                )
                 stdout_offset = len(stdout.encode("utf-8"))
                 stderr_offset = len(stderr.encode("utf-8"))
                 truncated = bool(output.get("truncated"))
@@ -326,7 +340,9 @@ def create_app(
                 async for chunk in request.stream():
                     size += len(chunk)
                     if size > store.max_size:
-                        raise HTTPException(413, "Artefacto excede o tamanho máximo permitido.")
+                        raise HTTPException(
+                            413, "Artefacto excede o tamanho máximo permitido."
+                        )
                     await run_in_threadpool(temporary.write, chunk)
                 temporary.seek(0)
                 artifact = await run_in_threadpool(
@@ -344,7 +360,9 @@ def create_app(
             except ValueError as exc:
                 raise HTTPException(400, "Nome ou MIME de artefacto inválido.") from exc
             except OSError as exc:
-                raise HTTPException(500, "Não foi possível receber o artefacto.") from exc
+                raise HTTPException(
+                    500, "Não foi possível receber o artefacto."
+                ) from exc
 
         return _artifact_projection(artifact, job)
 
@@ -380,4 +398,9 @@ def create_app(
 
 create_web_app = create_app
 
-__all__ = ["CONTENT_SECURITY_POLICY", "SECURITY_HEADERS", "create_app", "create_web_app"]
+__all__ = [
+    "CONTENT_SECURITY_POLICY",
+    "SECURITY_HEADERS",
+    "create_app",
+    "create_web_app",
+]

@@ -201,7 +201,9 @@ class ApprovalManager:
             entry = self._entries.get(request_id)
             now = float(self._clock())
             if entry is None:
-                self._record("approve_rejected", reason="unknown", request_id=request_id)
+                self._record(
+                    "approve_rejected", reason="unknown", request_id=request_id
+                )
                 return False
             if now >= entry.request.expires_at:
                 self._record("approve_rejected", entry.request, "expired")
@@ -231,7 +233,9 @@ class ApprovalManager:
             entry = self._entries.get(request_id)
             now = float(self._clock())
             if entry is None:
-                self._record("consume_rejected", reason="unknown", request_id=request_id)
+                self._record(
+                    "consume_rejected", reason="unknown", request_id=request_id
+                )
                 return False
             reason = None
             if not entry.approved:
@@ -246,9 +250,17 @@ class ApprovalManager:
                 scoped_path, _scoped_host, _scoped_port = self._scope(path, None, None)
                 if scoped_path != entry.request.path:
                     reason = "path_mismatch"
-            if reason is None and host is not None and normalize_host(host) != entry.request.host:
+            if (
+                reason is None
+                and host is not None
+                and normalize_host(host) != entry.request.host
+            ):
                 reason = "host_mismatch"
-            if reason is None and port is not None and _port(port) != entry.request.port:
+            if (
+                reason is None
+                and port is not None
+                and _port(port) != entry.request.port
+            ):
                 reason = "port_mismatch"
             if reason is not None:
                 self._record("consume_rejected", entry.request, reason)
@@ -309,7 +321,11 @@ class ApprovalManager:
             timestamp=float(self._clock()),
             event=event,
             request_id=request.id if request else request_id,
-            action=request.action.value if request else action.value if action else None,
+            action=request.action.value
+            if request
+            else action.value
+            if action
+            else None,
             path=request.path if request else path,
             host=request.host if request else host,
             port=request.port if request else port,

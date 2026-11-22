@@ -16,4 +16,6 @@ def test_web_mount_serves_shell_and_requires_token_for_data(tmp_path):
         assert client.get("/web/jobs").status_code == 401
 
         token = api_app.token_path().read_text()
-        assert client.get("/web/jobs", headers={"X-API-Token": token}).status_code == 200
+        assert (
+            client.get("/web/jobs", headers={"X-API-Token": token}).status_code == 200
+        )

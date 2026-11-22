@@ -51,7 +51,7 @@ def test_upload_is_streamed_and_metadata_survives_reopen(tmp_path):
         assert stream.read(5) == payload[:5]
         assert stream.read() == payload[5:]
     assert list(reopened.iter_chunks(artifact.id, chunk_size=3)) == [
-        payload[index:index + 3] for index in range(0, len(payload), 3)
+        payload[index : index + 3] for index in range(0, len(payload), 3)
     ]
 
 
@@ -151,7 +151,9 @@ def test_concurrent_uploads_cannot_exceed_total_quota(tmp_path):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(upload, range(2)))
     assert sum(result is None for result in results) == 1
-    assert sum(isinstance(result, ArtifactQuotaExceededError) for result in results) == 1
+    assert (
+        sum(isinstance(result, ArtifactQuotaExceededError) for result in results) == 1
+    )
     assert sum(item.size for item in store.list()) == 8
 
 
@@ -216,15 +218,20 @@ def test_listing_filter_limit_and_delete(tmp_path):
     with pytest.raises(ArtifactNotFoundError):
         store.get(first.id)
     assert [event.action for event in store.audit(artifact_id=first.id)] == [
-        "uploaded", "deleted"
+        "uploaded",
+        "deleted",
     ]
 
 
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {"max_size": 0}, {"max_size": True}, {"max_total_size": -1},
-        {"max_per_job": 0}, {"chunk_size": 0}, {"busy_timeout_ms": -1},
+        {"max_size": 0},
+        {"max_size": True},
+        {"max_total_size": -1},
+        {"max_per_job": 0},
+        {"chunk_size": 0},
+        {"busy_timeout_ms": -1},
     ],
 )
 def test_invalid_limits_fail_closed(tmp_path, kwargs):

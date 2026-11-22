@@ -48,7 +48,9 @@ def canonical_path(
         except FileNotFoundError:
             break
         except OSError as exc:
-            raise PathSecurityError(f"Cannot inspect path component {current}: {exc}") from exc
+            raise PathSecurityError(
+                f"Cannot inspect path component {current}: {exc}"
+            ) from exc
         if stat.S_ISLNK(mode):
             raise PathSecurityError(f"Symbolic links are not allowed: {current}")
     return absolute
@@ -64,8 +66,10 @@ def normalize_host(value: str, *, wildcard: bool = False) -> str:
         if not wildcard:
             raise PolicyConfigError("A wildcard host is not valid in a request")
         host = host[2:]
-    if not host or any(char in host for char in "/\\@:") or any(
-        char.isspace() for char in host
+    if (
+        not host
+        or any(char in host for char in "/\\@:")
+        or any(char.isspace() for char in host)
     ):
         raise PolicyConfigError(f"Invalid host: {value!r}")
     try:

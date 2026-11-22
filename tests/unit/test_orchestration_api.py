@@ -45,8 +45,13 @@ def test_schedule_create_poll_and_ack(tmp_path):
     due = client.post("/schedule/poll", headers=headers)
     assert due.status_code == 200
     assert len(due.json()) == 1
-    assert client.post(f"/schedule/{task_id}/acknowledge", headers=headers).status_code == 200
-    assert client.get(f"/schedule/{task_id}", headers=headers).json()["status"] == "ended"
+    assert (
+        client.post(f"/schedule/{task_id}/acknowledge", headers=headers).status_code
+        == 200
+    )
+    assert (
+        client.get(f"/schedule/{task_id}", headers=headers).json()["status"] == "ended"
+    )
     client.close()
 
 
@@ -56,9 +61,13 @@ def test_goals_rounds_block_and_resume(tmp_path):
     created = client.post("/goals", json={"objective": "task"}, headers=headers)
     goal_id = created.json()["id"]
     for _ in range(3):
-        response = client.post(f"/goals/{goal_id}/round", json={"condition": "quota"}, headers=headers)
+        response = client.post(
+            f"/goals/{goal_id}/round", json={"condition": "quota"}, headers=headers
+        )
         assert response.status_code == 200
-    blocked = client.post(f"/goals/{goal_id}/block", json={"reason": "quota"}, headers=headers)
+    blocked = client.post(
+        f"/goals/{goal_id}/block", json={"reason": "quota"}, headers=headers
+    )
     assert blocked.status_code == 200
     assert blocked.json()["phase"] == "blocked"
     resumed = client.post(f"/goals/{goal_id}/resume", headers=headers)
@@ -78,7 +87,9 @@ def test_agents_messages_and_recursive_cancel(tmp_path):
     assert "cwd" not in created.json()
     assert client.get("/agents", headers=headers).status_code == 200
 
-    sent = client.post("/agents/worker/messages", json={"content": "start"}, headers=headers)
+    sent = client.post(
+        "/agents/worker/messages", json={"content": "start"}, headers=headers
+    )
     assert sent.status_code == 200
     messages = client.get("/agents/worker/messages", headers=headers).json()
     assert messages[0]["content"] == "start"

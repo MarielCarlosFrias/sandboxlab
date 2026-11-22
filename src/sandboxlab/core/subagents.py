@@ -183,7 +183,9 @@ class SubagentRegistry:
             if recursive:
                 prefix = agent + "/"
                 targets.extend(
-                    item for item in self._agents.values() if item.name.startswith(prefix)
+                    item
+                    for item in self._agents.values()
+                    if item.name.startswith(prefix)
                 )
             for item in targets:
                 item.cancel_event.set()

@@ -69,7 +69,8 @@ def test_wheel_and_sdist_contain_guest_c_sources(distributions):
             ), f"{source} em falta no sdist"
         for name in WEB_SOURCES:
             assert any(
-                member.endswith(f"/src/sandboxlab/web/static/{name}") for member in names
+                member.endswith(f"/src/sandboxlab/web/static/{name}")
+                for member in names
             ), f"{name} em falta no sdist"
 
     requirement = next(
