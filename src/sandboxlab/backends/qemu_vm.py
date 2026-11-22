@@ -29,6 +29,7 @@ import signal
 import socket
 import subprocess
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -714,15 +715,30 @@ def _program_argv_for(req: RunRequest, use_9p: bool) -> tuple[list[str], str | N
     return argv, target
 
 
-def _stage_9p_mounts(req: RunRequest, workdir: Path) -> dict[str, Path]:
+def _stage_9p_mounts(
+    req: RunRequest, workdir: Path, stage_root: Path | None = None
+) -> dict[str, Path]:
     """Create the sole per-run payload export without reading bytes into JSON."""
     from ..vm.protocol import ProtocolError, safe_member_name
 
-    payload = workdir / "payload"
-    empty_bundle = workdir / "empty-bundle"
+    root = stage_root or workdir
+    payload = root / "payload"
+    empty_bundle = root / "empty-bundle"
+    if stage_root is not None:
+        for directory in (payload, empty_bundle, root / "bundle"):
+            if directory.exists():
+                if not directory.is_dir() or directory.is_symlink():
+                    raise InternalError(f"Staging 9p inseguro: {directory}")
+                for child in directory.iterdir():
+                    if child.is_symlink() or not child.is_dir():
+                        child.unlink()
+                    else:
+                        shutil.rmtree(child)
     try:
-        payload.mkdir(mode=0o755)
-        empty_bundle.mkdir(mode=0o755)
+        payload.mkdir(mode=0o755, exist_ok=True)
+        empty_bundle.mkdir(mode=0o755, exist_ok=True)
+        if stage_root is not None:
+            (root / "bundle").mkdir(mode=0o755, exist_ok=True)
         sources = [*req.input_files]
         if not req.binary.is_dir():
             sources.insert(0, req.binary)
@@ -745,11 +761,26 @@ def _stage_9p_mounts(req: RunRequest, workdir: Path) -> dict[str, Path]:
         raise InvalidRequestError(str(exc)) from exc
     except OSError as exc:
         raise InternalError(f"Falha a preparar o payload 9p: {exc}") from exc
-    return {
+    mounts = {
         "hostusr": Path("/usr"),
         "payload": payload,
-        "bundle": req.binary if req.binary.is_dir() else empty_bundle,
+        "bundle": (
+            root / "bundle"
+            if stage_root is not None
+            else (req.binary if req.binary.is_dir() else empty_bundle)
+        ),
     }
+    if stage_root is not None and req.binary.is_dir():
+        bundle = root / "bundle"
+        for current, dirs, files in os.walk(req.binary, followlinks=False):
+            for name in [*dirs, *files]:
+                if (Path(current) / name).is_symlink():
+                    raise InvalidRequestError(
+                        f"Bundles quentes não permitem symlinks: {Path(current) / name}"
+                    )
+        shutil.copytree(req.binary, bundle, symlinks=True, dirs_exist_ok=True)
+        mounts["bundle"] = bundle
+    return mounts
 
 
 def _ninep_mount_details(mounts: dict[str, Path]) -> list[dict[str, Any]]:
@@ -776,9 +807,28 @@ def _cpu_limit_note(req: RunRequest) -> str | None:
     )
 
 
+@dataclass
+class WarmLease:
+    """A leased QEMU owned by a warm pool, never by the individual run."""
+
+    lease_id: str
+    proc: Any
+    cid: int
+    cid_handle: object
+    stage_root: Path
+    console_log: Path
+    command: list[str]
+    pool_boot_ms: int
+    uses: int = 0
+    broken: bool = False
+
+
 class QemuVmBackend:
     name = "qemu-microvm"
     isolation_level = 0
+
+    def __init__(self, warm_pool: Any = None) -> None:
+        self.warm_pool = warm_pool
 
     def is_available(self, caps: Capabilities) -> bool:
         if not caps.vm_installed:
@@ -816,7 +866,10 @@ class QemuVmBackend:
         img = image if image is not None else self._require_ready(caps)
 
         workdir = ctx_workdir(report.run_id)
+        warm_lease: WarmLease | None = None
         try:
+            if self.warm_pool is not None:
+                warm_lease = self.warm_pool.acquire()
             boot_ms, raw, fs_entries = self._run_in_vm(
                 req,
                 workdir,
@@ -825,6 +878,7 @@ class QemuVmBackend:
                 profile=profile,
                 settings=settings,
                 run_id=report.run_id,
+                warm_lease=warm_lease,
             )
 
             from ..core.models import FileDiff, FileEntry
@@ -862,7 +916,13 @@ class QemuVmBackend:
                 ],
             )
             return finish_report(report, raw, req, profile, ctx)
+        except Exception:
+            if warm_lease is not None:
+                warm_lease.broken = True
+            raise
         finally:
+            if warm_lease is not None:
+                self.warm_pool.release(warm_lease, reusable=not warm_lease.broken)
             if not req.keep:
                 shutil.rmtree(workdir, ignore_errors=True)
 
@@ -875,6 +935,7 @@ class QemuVmBackend:
         profile: Profile | None = None,
         settings: Any = None,
         run_id: str | None = None,
+        warm_lease: WarmLease | None = None,
     ):
         import base64
 
@@ -885,8 +946,12 @@ class QemuVmBackend:
         profile = profile or _profile_placeholder()
         run_id = run_id or run_id_from_workdir(workdir.name)
         timeout_s = int(req.timeout_s or profile.timeout_s or 30)
-        cid, cid_handle = reserve_guest_cid(run_id)
-        proc: subprocess.Popen | None = None
+        cid, cid_handle = (
+            reserve_guest_cid(run_id)
+            if warm_lease is None
+            else (warm_lease.cid, warm_lease.cid_handle)
+        )
+        proc: subprocess.Popen | None = warm_lease.proc if warm_lease else None
         agent: VsockAgent | None = None
         qemu_stderr: Any = None
         capture = _OutputCapture(run_id, _output_limit(profile, settings))
@@ -900,6 +965,14 @@ class QemuVmBackend:
             "payload_transport": "vsock",
             "mounts": [],
         }
+        if warm_lease is not None:
+            self._vm_details.update(
+                {
+                    "warm_pool": True,
+                    "lease_id": warm_lease.lease_id,
+                    "pool_boot_ms": warm_lease.pool_boot_ms,
+                }
+            )
         self._last_program_argv: list[str] = []
 
         def monitors() -> list[str]:
@@ -945,7 +1018,19 @@ class QemuVmBackend:
         try:
             use_9p, fallback_reason = _select_9p(img, caps)
             argv, direct_program_path = _program_argv_for(req, use_9p)
-            ninep_mounts = _stage_9p_mounts(req, workdir) if use_9p else None
+            if warm_lease is not None and not use_9p:
+                raise IsolationUnavailableError(
+                    "O warm-pool requer 9p; não existe fallback quente para VFAT/vsock."
+                )
+            ninep_mounts = (
+                _stage_9p_mounts(
+                    req,
+                    workdir,
+                    stage_root=warm_lease.stage_root if warm_lease else None,
+                )
+                if use_9p
+                else None
+            )
             input_disk = None if use_9p else self._build_input_disk(req, workdir)
             payload_transport = (
                 "9p" if use_9p else ("vfat" if input_disk is not None else "vsock")
@@ -978,6 +1063,14 @@ class QemuVmBackend:
                 "payload_transport": payload_transport,
                 "mounts": mounts,
             }
+            if warm_lease is not None:
+                self._vm_details.update(
+                    {
+                        "warm_pool": True,
+                        "lease_id": warm_lease.lease_id,
+                        "pool_boot_ms": warm_lease.pool_boot_ms,
+                    }
+                )
             if fallback_reason:
                 self._vm_details["fallback_reason"] = fallback_reason
                 fallback_note = (
@@ -985,31 +1078,47 @@ class QemuVmBackend:
                     f"fallback explícito para {transport}"
                 )
             self._last_program_argv = list(argv)
-            console_log = workdir / "console.log"
-            cmd = build_qemu_command(
-                req,
-                _ctx_for(workdir),
-                profile,
-                caps,
-                img,
-                cid,
-                input_disk,
-                console_log,
-                ninep_mounts,
+            console_log = (
+                warm_lease.console_log
+                if warm_lease is not None
+                else workdir / "console.log"
+            )
+            cmd = (
+                list(warm_lease.command)
+                if warm_lease is not None
+                else build_qemu_command(
+                    req,
+                    _ctx_for(workdir),
+                    profile,
+                    caps,
+                    img,
+                    cid,
+                    input_disk,
+                    console_log,
+                    ninep_mounts,
+                )
             )
             self._launched_command = list(cmd)
             self._image_dir = str(img)
             try:
-                qemu_stderr = open(  # noqa: SIM115 -- fechado no finally
-                    workdir / "qemu.stderr.log", "wb"
+                qemu_stderr = (
+                    open(  # noqa: SIM115 -- fechado no finally
+                        workdir / "qemu.stderr.log", "wb"
+                    )
+                    if warm_lease is None
+                    else None
                 )
                 boot_started = time.monotonic()
-                proc = subprocess.Popen(
-                    cmd,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=qemu_stderr,
-                    start_new_session=True,
+                proc = (
+                    subprocess.Popen(
+                        cmd,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=qemu_stderr,
+                        start_new_session=True,
+                    )
+                    if warm_lease is None
+                    else warm_lease.proc
                 )
             except OSError as exc:
                 raise InternalError(f"Não consegui iniciar o QEMU: {exc}") from exc
@@ -1025,8 +1134,14 @@ class QemuVmBackend:
                     f"{exc.message}\nÚltimas linhas da consola do guest:\n"
                     f"{console_tail(console_log)}"
                 ) from exc
-            boot_ms = int((time.monotonic() - boot_started) * 1000)
+            boot_ms = (
+                0
+                if warm_lease is not None
+                else int((time.monotonic() - boot_started) * 1000)
+            )
             if agent is None:
+                if warm_lease is not None:
+                    warm_lease.broken = True
                 return boot_ms, raw_result(exit_code=None, cancelled=True), []
 
             try:
@@ -1168,6 +1283,13 @@ class QemuVmBackend:
                             agent_error = str(msg.get("message", "erro desconhecido"))
                             break
 
+            if warm_lease is not None and (
+                cancelled
+                or agent_error is not None
+                or transport_error is not None
+                or host_timed_out
+            ):
+                warm_lease.broken = True
             if cancelled:
                 return boot_ms, raw_result(exit_code=None, cancelled=True), []
             if agent_error is not None:
@@ -1195,9 +1317,10 @@ class QemuVmBackend:
             capture.close()
             if agent is not None:
                 agent.close()
-            if proc is not None:
+            if proc is not None and warm_lease is None:
                 _kill(proc)
-            release_guest_cid(cid_handle)
+            if warm_lease is None:
+                release_guest_cid(cid_handle)
 
     def _build_input_disk(self, req: RunRequest, workdir: Path) -> Path | None:
         """Sized/read-only FAT input disk; every tool failure is explicit."""

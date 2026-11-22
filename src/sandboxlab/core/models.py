@@ -58,6 +58,7 @@ class RunRequest(BaseModel):
     allow_weak_isolation: bool = False
     interpreter: str | None = None  # force interpreter (spec §8.3.3)
     light: bool = False  # light mode: skip heavy monitors (network strace)
+    warm_pool: bool = False  # opt-in: reuse pre-booted QEMU within this process
     fs_writable_paths: list[Path] = Field(default_factory=list)  # §9 build
     entrypoint: str | None = None  # file to run inside a bundle (folder)
     monitor_syscalls: bool = False  # observe syscalls + data files (§10)

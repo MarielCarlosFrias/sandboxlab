@@ -94,6 +94,7 @@ class RunAPIRequest(BaseModel):
     input_files: list[Path] = Field(default_factory=list)
     entrypoint: str | None = None
     run_id: str | None = None
+    warm_pool: bool = False
 
     @field_validator("run_id")
     @classmethod

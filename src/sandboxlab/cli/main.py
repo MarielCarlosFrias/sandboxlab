@@ -111,6 +111,11 @@ def run(
         help="Apertar um teto só nesta execução (ex.: --set "
         "max_timeout_s=120). Nunca aumenta o valor persistido. Repetível.",
     ),
+    warm_pool: bool = typer.Option(
+        False,
+        "--warm-pool",
+        help="Reutilizar microVMs quentes apenas no processo atual (boot inicial continua necessário).",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Saída apenas em JSON."),
 ) -> None:
     """Executa um programa dentro do sandbox."""
@@ -148,6 +153,7 @@ def run(
         "monitor_syscalls": monitor,
         "share_display": share_display,
         "share_audio": share_audio,
+        "warm_pool": warm_pool,
     }
     if entrypoint:
         req_kwargs["entrypoint"] = entrypoint

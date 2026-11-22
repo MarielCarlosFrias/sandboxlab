@@ -222,6 +222,16 @@ def run(
     # Steps 3-4: probe + backend selection (fail closed).
     caps = probe.get_capabilities()
     backend = select_backend(caps, profile, allow_weak=req.allow_weak_isolation)
+    if req.warm_pool:
+        if backend.name != "qemu-microvm":
+            raise IsolationUnavailableError(
+                "--warm-pool só está disponível no backend qemu-microvm (nível 0)."
+            )
+        from ..backends.qemu_vm import QemuVmBackend
+        from ..vm.warm_pool import get_shared_pool
+
+        image = backend._require_ready(caps)
+        backend = QemuVmBackend(warm_pool=get_shared_pool(image, caps, profile))
     if backend.isolation_level > profile.min_isolation_level:
         raise IsolationUnavailableError(
             f"O perfil '{profile.name}' exige isolamento nível "

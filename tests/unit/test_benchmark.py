@@ -356,6 +356,74 @@ def test_cli_include_vm_is_forwarded(monkeypatch) -> None:
     assert seen[0]["include_vm"] is True
 
 
+def test_warm_acquire_uses_pool_and_reports_cold_boot_separately() -> None:
+    from sandboxlab.core.models import Capabilities
+
+    class FakePool:
+        def __init__(self):
+            self.acquired = 0
+            self.released = 0
+            self.closed = False
+
+        def start(self):
+            return None
+
+        def acquire(self):
+            self.acquired += 1
+            return object()
+
+        def release(self, lease):
+            self.released += 1
+
+        def stats(self):
+            return {"boot_ms": [1234], "size": 1}
+
+        def close(self):
+            self.closed = True
+
+    pool = FakePool()
+    result = benchmark.benchmark_vm_warm_acquire(
+        samples=2,
+        warmup=1,
+        capabilities=Capabilities(vm_installed=True, vm_accel="kvm"),
+        pool_factory=lambda *args, **kwargs: pool,
+        image=Path("/fake/image"),
+    )
+    assert result["name"] == "vm_warm_acquire"
+    assert result["measurement"] == "warm_pool_acquire_release_without_payload"
+    assert result["pool_boot_ms"] == [1234]
+    assert pool.acquired == pool.released == 3
+    assert pool.closed
+    assert len(result["samples"]) == 2
+
+
+def test_warm_pool_is_only_run_when_requested(monkeypatch) -> None:
+    seen = []
+    monkeypatch.setattr(
+        benchmark,
+        "benchmark_vm_warm_acquire",
+        lambda **kwargs: seen.append(kwargs)
+        or benchmark._result("vm_warm_acquire", "ms", [0.1], 1500.0),
+    )
+    report = benchmark.run_benchmarks(samples=1, warmup=0, include_warm_pool=True)
+    assert report["configuration"]["include_warm_pool"] is True
+    assert report["benchmarks"]["vm_warm_acquire"]["status"] == "ok"
+    assert seen == [{"samples": 1, "warmup": 0}]
+
+
+def test_cli_include_warm_pool_is_forwarded(monkeypatch) -> None:
+    seen = []
+
+    def fake_run_benchmarks(**kwargs):
+        seen.append(kwargs)
+        return {"benchmarks": {}, "error_count": 0, "pass": None}
+
+    monkeypatch.setattr(benchmark, "run_benchmarks", fake_run_benchmarks)
+    result = CliRunner().invoke(app, ["benchmark", "--include-warm-pool", "--json"])
+    assert result.exit_code == 0
+    assert seen[0]["include_warm_pool"] is True
+
+
 @pytest.mark.needs_bwrap
 def test_real_bwrap_overhead(tmp_path: Path) -> None:
     with benchmark.isolated_xdg_environment(tmp_path):

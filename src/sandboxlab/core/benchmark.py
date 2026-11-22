@@ -515,6 +515,65 @@ def benchmark_bwrap_overhead(
     return result
 
 
+
+def benchmark_vm_warm_acquire(
+    *,
+    samples: int = DEFAULT_SAMPLES,
+    warmup: int = DEFAULT_WARMUP,
+    capabilities: Any | None = None,
+    pool_factory: Callable[..., Any] | None = None,
+    image: Path | None = None,
+) -> dict[str, Any]:
+    """Measure warm acquire/release; cold pool boot is reported separately."""
+    _validate_counts(samples, warmup)
+    from ..backends.qemu_vm import image_dir
+    from ..core.models import NetworkMode, Profile
+    from ..probe import get_capabilities
+    from ..vm.warm_pool import QemuWarmPool, WarmPoolConfig
+
+    capabilities = capabilities or get_capabilities(refresh=True)
+    image = image or image_dir(capabilities)
+    if image is None:
+        raise BenchmarkUnavailable("Nenhuma imagem da microVM está instalada.")
+    profile = Profile(
+        name="vm-paranoico",
+        min_isolation_level=0,
+        network=NetworkMode.NONE,
+        timeout_s=60,
+        memory_mb=256,
+    )
+    factory = pool_factory or QemuWarmPool
+    pool = factory(
+        image,
+        capabilities,
+        profile,
+        config=WarmPoolConfig(
+            size=1,
+            max_uses=samples + warmup + 1,
+            acquire_timeout_s=30.0,
+        ),
+    )
+    pool.start()
+    try:
+        def measure() -> float:
+            started = time.perf_counter()
+            lease = pool.acquire()
+            try:
+                return (time.perf_counter() - started) * 1000
+            finally:
+                pool.release(lease)
+
+        for _ in range(warmup):
+            measure()
+        values = [measure() for _ in range(samples)]
+        result = _result("vm_warm_acquire", "ms", values, VM_BOOT_TARGET_MS)
+        result["measurement"] = "warm_pool_acquire_release_without_payload"
+        result["pool_boot_ms"] = pool.stats()["boot_ms"]
+        result["pool_size"] = pool.stats()["size"]
+        return result
+    finally:
+        pool.close()
+
 def _run_vm_selftest(capabilities: Any) -> Any:
     from ..backends.qemu_vm import QemuVmBackend
     from ..core.errors import IsolationUnavailableError
@@ -631,12 +690,13 @@ def run_benchmarks(
     samples: int = DEFAULT_SAMPLES,
     warmup: int = DEFAULT_WARMUP,
     include_vm: bool = False,
+    include_warm_pool: bool = False,
 ) -> dict[str, Any]:
     """Run benchmarks and return one JSON-serializable report."""
     _validate_counts(samples, warmup)
     benchmarks: dict[str, dict[str, Any]] = {}
     real_vm_dir: Path | None = None
-    if include_vm:
+    if include_vm or include_warm_pool:
         from .config import vm_dir
 
         candidate = vm_dir()
@@ -669,6 +729,13 @@ def run_benchmarks(
             BWRAP_OVERHEAD_TARGET_MS,
             lambda: benchmark_bwrap_overhead(samples=samples, warmup=warmup),
         )
+        vm_preparation_error: Exception | None = None
+        if include_vm or include_warm_pool:
+            try:
+                if real_vm_dir is not None:
+                    _link_installed_vm(real_vm_dir)
+            except OSError as exc:
+                vm_preparation_error = exc
         if not include_vm:
             benchmarks["vm_boot"] = _skipped_result(
                 "vm_boot",
@@ -677,12 +744,6 @@ def run_benchmarks(
                 "Benchmark opcional desativado; use --include-vm para o medir.",
             )
         else:
-            vm_preparation_error: Exception | None = None
-            try:
-                if real_vm_dir is not None:
-                    _link_installed_vm(real_vm_dir)
-            except OSError as exc:
-                vm_preparation_error = exc
             if vm_preparation_error is not None:
                 benchmarks["vm_boot"] = _error_result(
                     "vm_boot",
@@ -698,6 +759,22 @@ def run_benchmarks(
                     VM_BOOT_TARGET_MS,
                     lambda: benchmark_vm_boot(samples=samples, warmup=warmup),
                 )
+        if include_warm_pool:
+            if vm_preparation_error is not None:
+                benchmarks["vm_warm_acquire"] = _error_result(
+                    "vm_warm_acquire",
+                    "ms",
+                    VM_BOOT_TARGET_MS,
+                    vm_preparation_error,
+                    unavailable=True,
+                )
+            else:
+                benchmarks["vm_warm_acquire"] = _capture(
+                "vm_warm_acquire",
+                "ms",
+                VM_BOOT_TARGET_MS,
+                lambda: benchmark_vm_warm_acquire(samples=samples, warmup=warmup),
+            )
     verdicts = [
         item["pass"] for item in benchmarks.values() if item["pass"] is not None
     ]
@@ -711,6 +788,7 @@ def run_benchmarks(
             "samples": samples,
             "warmup": warmup,
             "include_vm": include_vm,
+            "include_warm_pool": include_warm_pool,
         },
         "environment": environment_info(),
         "benchmarks": benchmarks,

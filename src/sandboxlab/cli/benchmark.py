@@ -15,12 +15,20 @@ def benchmark(
         "--include-vm",
         help="Incluir o arranque real da microVM opcional (pode ser lento).",
     ),
+    include_warm_pool: bool = typer.Option(
+        False,
+        "--include-warm-pool",
+        help="Medir aquisição de microVM pré-aquecida (inicia um pool real).",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Saída apenas em JSON."),
 ) -> None:
     """Mede o desempenho sem alterar definições ou relatórios do utilizador."""
     from ..core.benchmark import report_json, run_benchmarks
 
-    report = run_benchmarks(samples=samples, warmup=warmup, include_vm=include_vm)
+    kwargs = {"samples": samples, "warmup": warmup, "include_vm": include_vm}
+    if include_warm_pool:
+        kwargs["include_warm_pool"] = True
+    report = run_benchmarks(**kwargs)
     if json_output:
         typer.echo(report_json(report))
     else:
