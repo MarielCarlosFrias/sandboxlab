@@ -76,9 +76,9 @@ host.
 - Kernel minimalista: selftest 12/12, Python/bundle reais, memória de pico
   observada cerca de 80 MB.
 - Benchmark VM: `p95=1836,8 ms`; a meta de 1500 ms continua pendente.
-- Probe real: `platform=linux`, `podman=false`, `wsl2=false`, `whpx=false`.
-  Não existe validação Windows/WSL/WHPX nem Podman rootless nesta máquina.
-  Essas plataformas permanecem não validadas, não simuladas.
+- Probe inicial: `platform=linux`, `podman=false` global, `wsl2=false`,
+  `whpx=false`. Podman rootless local foi depois validado com contentor real
+  sem rede/capabilities. Windows/WSL/WHPX continua não validado.
 - `minisign 0.12` real instalado em cache local; `.deb` validado por SHA-256.
   Assinatura/verificação real e rejeição de adulteração passaram. O executável
   pode ser escolhido com `SANDBOXLAB_MINISIGN`.

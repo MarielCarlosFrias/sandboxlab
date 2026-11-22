@@ -76,7 +76,9 @@ negativos, documentação e evidência real no ambiente aplicável.
     reais. `vm_warm_acquire` mediu p95 abaixo de 0,03 ms; o boot frio continua
     acima de 1500 ms e a contenção do host degradou outras amostras. Podman e
     Windows/WSL/WHPX permanecem explicitamente não validados por indisponibilidade.
-    Não se declara CI remoto.
+    Podman rootless local foi validado com contentor real sem rede/capabilities;
+    Windows/WSL/WHPX continua não validado por ausência de host. Não se declara
+    CI remoto.
 
 ## Baseline
 

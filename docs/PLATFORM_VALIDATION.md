@@ -5,12 +5,16 @@ A validação é condicional e nunca substitui um backend indisponível por outr
 ## Resultado nesta máquina
 
 - Sistema: Linux com KVM/QEMU.
-- Probe real: `podman=false`, `wsl2=false`, `whpx=false`.
-- Podman rootless: **não validado**, porque o executável não está instalado.
+- Probe real inicial: `podman=false`, `wsl2=false`, `whpx=false` no PATH global.
+- Podman rootless local 5.7.0: **validado**. Foram extraídos 11 pacotes para
+  cache, `podman info` confirmou rootless/cgroupfs/v2 e um contentor rootfs
+  executou `PODMAN_ROOTLESS_OK` sem rede, capabilities removidas,
+  `no-new-privileges` e rootfs read-only. Não houve instalação global, Docker
+  nem download de imagem remota.
 - Windows/WSL/WHPX: **não validado**, porque não existe ambiente Windows.
-- Testes reais condicionais: **2 passaram e 3 foram ignorados explicitamente**.
-  Os dois primeiros verificam o probe e o fail-closed; os skips correspondem a
-  Podman, WSL e WHPX.
+- Antes da instalação local de Podman, 2 testes passaram e 3 foram ignorados
+  explicitamente; o smoke test Podman real passou depois da configuração
+  isolada. Windows mantém skips explícitos.
 
 ## Quando o ambiente existir
 

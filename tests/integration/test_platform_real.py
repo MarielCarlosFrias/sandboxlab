@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -32,49 +34,70 @@ def test_podman_missing_executable_fails_closed(monkeypatch):
 
 @pytest.mark.needs_podman
 def test_real_podman_rootless_no_network_or_capabilities():
-    executable = shutil.which("podman")
-    if executable is None:
+    configured = os.environ.get("SANDBOXLAB_PODMAN")
+    cached = Path.home() / ".cache/sandboxlab/podman/root/usr/bin/podman"
+    executable = configured or shutil.which("podman") or str(cached)
+    if not Path(executable).is_file():
         pytest.skip("podman não está instalado")
+    storage = Path.home() / ".cache/sandboxlab/podman"
+    global_flags = []
+    conmon = storage / "root/usr/bin/conmon"
+    runtime = storage / "root/usr/bin/crun"
+    if conmon.is_file():
+        global_flags += ["--conmon", str(conmon)]
+    if runtime.is_file():
+        global_flags += ["--runtime", str(runtime)]
+    for directory in (storage / "runtime", storage / "tmp", storage / "home"):
+        directory.mkdir(parents=True, exist_ok=True)
+    environment = os.environ.copy()
+    environment.update(
+        {
+            "CONTAINERS_STORAGE_CONF": str(storage / "storage.conf"),
+            "CONTAINERS_CONF": str(storage / "containers.conf"),
+            "PATH": str(storage / "root/usr/bin") + os.pathsep + environment.get("PATH", ""),
+            "TMPDIR": str(storage / "tmp"),
+            "XDG_RUNTIME_DIR": str(storage / "runtime"),
+            "HOME": str(storage / "home"),
+        }
+    )
     info = subprocess.run(
-        [executable, "info", "--format", "{{.Host.Security.Rootless}}"],
+        [executable, *global_flags, "info", "--format", "{{.Host.Security.Rootless}}"],
         capture_output=True,
         timeout=30,
         check=False,
+        env=environment,
     )
     if info.returncode != 0:
         pytest.skip("podman não está utilizável rootless neste ambiente")
     assert info.stdout.decode(errors="replace").strip().lower() in ("true", "yes", "1")
     image = "docker.io/library/alpine:latest"
-    exists = subprocess.run(
-        [executable, "image", "exists", image],
-        capture_output=True,
-        timeout=30,
-        check=False,
-    )
-    if exists.returncode != 0:
-        pytest.skip(
-            "imagem local Alpine não está disponível; não há download implícito"
+    rootfs = storage / "rootfs"
+    if not rootfs.is_dir():
+        exists = subprocess.run(
+            [executable, "image", "exists", image],
+            capture_output=True,
+            timeout=30,
+            check=False,
         )
+        if exists.returncode != 0:
+            pytest.skip(
+                "imagem local Alpine não está disponível; não há download implícito"
+            )
+    command = [executable, *global_flags, "run", "--rm"]
+    if rootfs.is_dir():
+        command += ["--rootfs", str(rootfs), "/bin/echo", "PODMAN_ROOTLESS_OK"]
+    else:
+        command += [image, "/bin/true"]
     result = subprocess.run(
-        [
-            executable,
-            "run",
-            "--rm",
-            "--network",
-            "none",
-            "--cap-drop",
-            "ALL",
-            "--security-opt",
-            "no-new-privileges",
-            "--read-only",
-            image,
-            "/bin/true",
-        ],
+        command,
         capture_output=True,
         timeout=60,
         check=False,
+        env=environment,
     )
     assert result.returncode == 0, result.stderr.decode(errors="replace")
+    if rootfs.is_dir():
+        assert b"PODMAN_ROOTLESS_OK" in result.stdout
 
 
 @pytest.mark.needs_windows

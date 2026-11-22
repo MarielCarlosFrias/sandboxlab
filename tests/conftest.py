@@ -10,6 +10,7 @@ suite that works anywhere:
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -146,7 +147,10 @@ def pytest_collection_modifyitems(config, items):
         if any("needs_vm" in item.keywords for item in items)
         else None
     )
-    podman_available = shutil.which("podman") is not None
+    podman_available = (
+        shutil.which("podman") is not None
+        or (Path.home() / ".cache/sandboxlab/podman/root/usr/bin/podman").is_file()
+    )
     windows_available = sys.platform.startswith("win")
     for item in items:
         if "needs_podman" in item.keywords and not podman_available:
