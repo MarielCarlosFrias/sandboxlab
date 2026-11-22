@@ -41,4 +41,6 @@ markers = [
     "needs_bwrap: testes que precisam de bwrap funcional (correm fora do sandbox do agente)",
     "needs_vm: testes que precisam da microVM (KVM + qemu + imagem instalada)",
     "needs_minisign: testes que precisam do executável minisign real",
+    "needs_podman: testes reais de Podman rootless",
+    "needs_windows: testes reais de Windows/WSL/WHPX",
 ]
