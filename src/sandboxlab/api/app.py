@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import secrets
 import time
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -29,8 +30,9 @@ from ..core.jobs import (
 )
 from ..core.models import MAX_TIMEOUT_S, MIN_TIMEOUT_S, NetworkMode
 from ..core.scheduler import ScheduleError, ScheduleNotFoundError, Scheduler
+from ..core.scheduler_service import DeliveryHandler, SchedulerService
 from ..core.subagents import SubagentError, SubagentNotFoundError, SubagentRegistry
-from ..policy import Action, ApprovalManager, Policy
+from ..policy import Action, ApprovalManager, PersistentApprovalManager, Policy
 
 
 class PolicyEvaluationRequest(BaseModel):
@@ -151,14 +153,21 @@ def create_app(
     scheduler: Scheduler | None = None,
     goal_store: GoalStore | None = None,
     agent_registry: SubagentRegistry | None = None,
+    scheduler_service: SchedulerService | None = None,
+    scheduler_handlers: Mapping[str, DeliveryHandler] | None = None,
 ) -> FastAPI:
     from ..core.config import data_dir
 
     token = get_or_create_token()
-    approvals = approval_manager or ApprovalManager(policy)
+    approvals = approval_manager or PersistentApprovalManager(
+        policy, persistence_path=data_dir() / "approvals.db"
+    )
     schedule = scheduler or Scheduler(data_dir() / "schedule.db")
     goals = goal_store or GoalStore(data_dir() / "goals.db")
     agents = agent_registry or SubagentRegistry(data_dir() / "agents")
+    delivery_service = scheduler_service or SchedulerService(
+        schedule, handlers=scheduler_handlers
+    )
     if job_runner is None:
         from ..core.config import data_dir
 
@@ -172,6 +181,7 @@ def create_app(
         finally:
             # Closing the scheduler does not claim that a blocking core_run
             # stopped. Its durable running row is recoverable on next startup.
+            delivery_service.stop(timeout=5)
             runner.close()
 
     app = FastAPI(
@@ -251,8 +261,80 @@ def create_app(
         return {"id": request_id, "consumed": True}
 
     app.state.scheduler = schedule
+    app.state.scheduler_service = delivery_service
     app.state.goal_store = goals
     app.state.agent_registry = agents
+
+    def delivery_service_status() -> dict:
+        return {
+            "running": delivery_service.is_running,
+            "targets": list(delivery_service.registered_targets),
+            "last_error": (
+                str(delivery_service.last_background_error)
+                if delivery_service.last_background_error
+                else None
+            ),
+        }
+
+    def delivery_record(record) -> dict:
+        return {
+            "idempotency_key": record.idempotency_key,
+            "task_id": record.task_id,
+            "scheduled_at": record.scheduled_at,
+            "target": record.target,
+            "status": record.status.value,
+            "attempts": record.attempts,
+            "next_attempt_at": record.next_attempt_at,
+            "last_error": record.last_error,
+            "created_at": record.created_at,
+            "updated_at": record.updated_at,
+            "acknowledged_at": record.acknowledged_at,
+        }
+
+    @app.get("/schedule/service", dependencies=[Depends(auth)])
+    def get_delivery_service() -> dict:
+        return delivery_service_status()
+
+    @app.post("/schedule/service/start", dependencies=[Depends(auth)])
+    def start_delivery_service() -> dict:
+        delivery_service.start()
+        return delivery_service_status()
+
+    @app.post("/schedule/service/stop", dependencies=[Depends(auth)])
+    def stop_delivery_service() -> dict:
+        try:
+            delivery_service.stop(timeout=5)
+        except TimeoutError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return delivery_service_status()
+
+    @app.post("/schedule/service/run-once", dependencies=[Depends(auth)])
+    def run_delivery_once() -> list[dict]:
+        return [delivery_record(record) for record in delivery_service.run_once()]
+
+    @app.get("/schedule/deliveries", dependencies=[Depends(auth)])
+    def list_deliveries(status: str | None = None) -> list[dict]:
+        try:
+            records = delivery_service.list_deliveries(status=status)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return [delivery_record(record) for record in records]
+
+    @app.get("/schedule/deliveries/audit", dependencies=[Depends(auth)])
+    def delivery_audit(key: str | None = None) -> list[dict]:
+        return [
+            {
+                "id": event.id,
+                "idempotency_key": event.idempotency_key,
+                "task_id": event.task_id,
+                "scheduled_at": event.scheduled_at,
+                "action": event.action,
+                "attempt": event.attempt,
+                "details": event.details,
+                "created_at": event.created_at,
+            }
+            for event in delivery_service.audit(key)
+        ]
 
     @app.post("/schedule", status_code=201, dependencies=[Depends(auth)])
     def create_schedule(body: ScheduleCreateRequest) -> dict:

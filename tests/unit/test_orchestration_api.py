@@ -9,7 +9,7 @@ from sandboxlab.core.scheduler import Scheduler
 from sandboxlab.core.subagents import SubagentRegistry
 
 
-def _client(tmp_path):
+def _client(tmp_path, scheduler_handlers=None):
     api_app.token_path = lambda: tmp_path / "api_token"
     runner = api_app.JobRunner(JobStore(tmp_path / "jobs.db"))
     app = api_app.create_app(
@@ -17,6 +17,7 @@ def _client(tmp_path):
         scheduler=Scheduler(tmp_path / "schedule.db"),
         goal_store=GoalStore(tmp_path / "goals.db"),
         agent_registry=SubagentRegistry(tmp_path / "agents"),
+        scheduler_handlers=scheduler_handlers,
     )
     client = TestClient(app)
     client.__enter__()
@@ -52,6 +53,39 @@ def test_schedule_create_poll_and_ack(tmp_path):
     assert (
         client.get(f"/schedule/{task_id}", headers=headers).json()["status"] == "ended"
     )
+    client.close()
+
+
+def test_scheduler_service_run_once_history_and_lifecycle(tmp_path):
+    delivered = []
+
+    def handler(context):
+        delivered.append(context.idempotency_key)
+
+    client = _client(tmp_path, {"this_session": handler})
+    headers = _headers(tmp_path)
+    created = client.post(
+        "/schedule",
+        json={
+            "title": "deliver once",
+            "prompt": "work",
+            "rrule": "DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY;COUNT=1",
+            "target": "this_session",
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201
+    result = client.post("/schedule/service/run-once", headers=headers)
+    assert result.status_code == 200
+    assert result.json()[0]["status"] == "succeeded"
+    assert len(delivered) == 1
+    assert client.post("/schedule/service/run-once", headers=headers).json() == []
+
+    history = client.get("/schedule/deliveries", headers=headers).json()
+    assert history[0]["status"] == "succeeded"
+    assert client.get("/schedule/deliveries/audit", headers=headers).status_code == 200
+    assert client.post("/schedule/service/start", headers=headers).json()["running"] is True
+    assert client.post("/schedule/service/stop", headers=headers).json()["running"] is False
     client.close()
 
 

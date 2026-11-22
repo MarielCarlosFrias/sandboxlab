@@ -12,6 +12,16 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from ..policy import (
+    Action,
+    ApprovalManager,
+    ApprovalRequiredError,
+    Decision,
+    Policy,
+    PolicyDeniedError,
+)
+from ..policy._paths import canonical_path
+
 
 class AgentStatus(str, Enum):
     RUNNING = "running"
@@ -57,9 +67,29 @@ class SubagentNotFoundError(SubagentError, KeyError):
 class SubagentRegistry:
     """Thread-safe agent registry; no LLM calls or implicit actions are made."""
 
-    def __init__(self, cwd: str | Path) -> None:
-        self._root = Path(cwd).resolve()
+    def __init__(
+        self,
+        cwd: str | Path,
+        policy: Policy | None = None,
+        approvals: ApprovalManager | None = None,
+        *,
+        approval_manager: ApprovalManager | None = None,
+    ) -> None:
+        if policy is not None and not isinstance(policy, Policy):
+            raise TypeError("policy must be a Policy")
+        if approval_manager is not None:
+            if approvals is not None and approvals is not approval_manager:
+                raise ValueError(
+                    "approvals and approval_manager must be the same manager"
+                )
+            approvals = approval_manager
+        if approvals is not None and not isinstance(approvals, ApprovalManager):
+            raise TypeError("approvals must be an ApprovalManager")
+        self.policy = policy
+        self.approvals = approvals
+        self._root = canonical_path(Path(cwd).expanduser())
         self._root.mkdir(parents=True, exist_ok=True)
+        self._root = canonical_path(self._root)
         self._agents: dict[str, Subagent] = {
             "lead": Subagent(
                 name="lead",
@@ -83,6 +113,23 @@ class SubagentRegistry:
         if name == "lead" or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name):
             raise ValueError(f"invalid subagent name: {name!r}")
 
+    def _authorize(self, action: Action, path: Path, approval_id: str | None) -> None:
+        """Authorize one action without creating or approving requests implicitly."""
+        if self.policy is None:
+            return
+        decision = self.policy.evaluate(action, path=path)
+        if decision is Decision.DENY:
+            raise PolicyDeniedError(f"{action.value.upper()} denied for {path}")
+        if decision is Decision.ASK:
+            if self.approvals is None or approval_id is None:
+                raise ApprovalRequiredError(
+                    "An explicit approved one-shot approval_id is required"
+                )
+            if not self.approvals.consume(approval_id, action, path=path):
+                raise ApprovalRequiredError(
+                    "Approval is missing, expired, consumed or out of scope"
+                )
+
     def create(
         self,
         name: str,
@@ -91,10 +138,16 @@ class SubagentRegistry:
         parent: str = "lead",
         cwd: str | Path | None = None,
         worker: Callable[[Subagent], Any] | None = None,
+        sender: str | None = None,
+        approval_id: str | None = None,
     ) -> Subagent:
         self._validate_name(name)
         with self._lock:
             parent_row = self._get(parent)
+            sender = parent if sender is None else sender
+            self._get(sender)
+            if sender != parent:
+                raise SubagentError("sender must be the parent creating the subagent")
             full_name = name if parent == "lead" else f"{parent}/{name}"
             if full_name in self._agents:
                 raise ValueError(f"subagent already exists: {full_name}")
@@ -107,8 +160,11 @@ class SubagentRegistry:
             if cwd is None:
                 path = parent_row.cwd / ".sandboxlab-agents" / name
             else:
-                path = Path(cwd).expanduser().resolve()
+                path = Path(cwd).expanduser()
+            path = canonical_path(path)
+            self._authorize(Action.DELEGATE, path, approval_id)
             path.mkdir(parents=True, exist_ok=True)
+            path = canonical_path(path)
             row = Subagent(
                 name=full_name,
                 description=description,
@@ -128,11 +184,23 @@ class SubagentRegistry:
         with self._lock:
             return sorted(self._agents.values(), key=lambda row: row.name)
 
-    def send_message(self, agent: str, content: str, *, sender: str = "lead") -> str:
+    def send_message(
+        self,
+        agent: str,
+        content: str,
+        *,
+        sender: str = "lead",
+        approval_id: str | None = None,
+    ) -> str:
         if not content.strip():
             raise ValueError("message must not be empty")
         with self._lock:
             row = self._get(agent)
+            self._get(sender)
+            if sender == agent:
+                raise SubagentError("sender and recipient must be different")
+            canonical_path(row.cwd)
+            self._authorize(Action.EXECUTE, row.cwd, approval_id)
             message = AgentMessage(
                 id=uuid.uuid4().hex,
                 sender=sender,
@@ -143,24 +211,33 @@ class SubagentRegistry:
             row.messages.append(message)
             worker = self._workers.get(agent)
             if worker is not None and agent not in self._threads:
+                row.cancel_event.clear()
                 row.status = AgentStatus.RUNNING
+                row.result = None
+                row.finished_at = None
                 thread = threading.Thread(
                     target=self._run_worker,
-                    args=(agent, worker),
+                    args=(row, worker),
                     daemon=True,
                 )
                 self._threads[agent] = thread
                 thread.start()
             return message.id
 
-    @staticmethod
-    def _run_worker(name: str, worker: Callable[[Subagent], Any]) -> None:
-        row = None
+    def _run_worker(self, row: Subagent, worker: Callable[[Subagent], Any]) -> None:
         try:
-            row = worker(name)
-        except Exception as exc:  # noqa: BLE001 -- erros do worker são resultados, não falhas do host
-            row = exc
-        return row
+            canonical_path(row.cwd)
+            result = worker(row)
+        except Exception as exc:  # noqa: BLE001 -- erros do worker são dados
+            result = exc
+        with self._lock:
+            # A manually completed round may already have started a new thread.
+            if self._threads.get(row.name) is not threading.current_thread():
+                return
+            row.result = result
+            row.status = AgentStatus.INACTIVE
+            row.finished_at = datetime.now(UTC).isoformat()
+            self._threads.pop(row.name, None)
 
     def messages(self, agent: str) -> list[AgentMessage]:
         with self._lock:

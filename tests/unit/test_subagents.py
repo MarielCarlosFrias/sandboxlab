@@ -12,6 +12,17 @@ from sandboxlab.core.subagents import (
     SubagentNotFoundError,
     SubagentRegistry,
 )
+from sandboxlab.policy import (
+    Action,
+    ApprovalManager,
+    ApprovalRequiredError,
+    ApprovalStatus,
+    Decision,
+    PathSecurityError,
+    Policy,
+    PolicyDeniedError,
+    PolicyRule,
+)
 
 
 def test_tree_creation_validation_and_isolated_cwd(tmp_path):
@@ -86,3 +97,285 @@ def test_corrupt_status_is_explicit(tmp_path):
     registry = SubagentRegistry(tmp_path)
     registry.mark("lead", AgentStatus.CORRUPT)
     assert registry.get("lead").status is AgentStatus.CORRUPT
+
+
+def test_worker_receives_agent_and_automatically_stores_result(tmp_path):
+    registry = SubagentRegistry(tmp_path)
+    started = threading.Event()
+    release = threading.Event()
+    received = []
+
+    def worker(agent):
+        received.append(agent)
+        started.set()
+        release.wait(timeout=2)
+        return {"answer": 42}
+
+    row = registry.create("worker", "worker", worker=worker)
+    registry.send_message("worker", "start")
+    assert started.wait(timeout=1)
+    thread = registry._threads["worker"]
+    release.set()
+    thread.join(timeout=2)
+
+    assert not thread.is_alive()
+    assert received == [row]
+    assert row.result == {"answer": 42}
+    assert row.status is AgentStatus.INACTIVE
+    assert row.finished_at is not None
+    assert "worker" not in registry._threads
+
+
+def test_worker_exception_is_result_and_final_state(tmp_path):
+    registry = SubagentRegistry(tmp_path)
+    started = threading.Event()
+    release = threading.Event()
+    failure = RuntimeError("worker failed")
+
+    def worker(agent):
+        assert agent.name == "worker"
+        started.set()
+        release.wait(timeout=2)
+        raise failure
+
+    row = registry.create("worker", "worker", worker=worker)
+    registry.send_message("worker", "start")
+    assert started.wait(timeout=1)
+    thread = registry._threads["worker"]
+    release.set()
+    thread.join(timeout=2)
+
+    assert not thread.is_alive()
+    assert row.result is failure
+    assert row.status is AgentStatus.INACTIVE
+    assert row.finished_at is not None
+    assert "worker" not in registry._threads
+
+
+def test_message_after_automatic_completion_starts_new_round(tmp_path):
+    registry = SubagentRegistry(tmp_path)
+    started = [threading.Event(), threading.Event()]
+    release = [threading.Event(), threading.Event()]
+    calls = []
+
+    def worker(agent):
+        round_number = len(calls)
+        calls.append(agent.messages[-1].content)
+        started[round_number].set()
+        release[round_number].wait(timeout=2)
+        return round_number + 1
+
+    row = registry.create("worker", "worker", worker=worker)
+    registry.send_message("worker", "first")
+    assert started[0].wait(timeout=1)
+    first_thread = registry._threads["worker"]
+    release[0].set()
+    first_thread.join(timeout=2)
+    assert row.result == 1
+    registry.complete("worker", row.result)
+
+    registry.send_message("worker", "second")
+    assert started[1].wait(timeout=1)
+    second_thread = registry._threads["worker"]
+    assert second_thread is not first_thread
+    release[1].set()
+    second_thread.join(timeout=2)
+
+    assert calls == ["first", "second"]
+    assert row.result == 2
+    assert row.status is AgentStatus.INACTIVE
+    assert "worker" not in registry._threads
+
+
+def test_policy_allow_for_delegate_and_execute(tmp_path):
+    policy = Policy(
+        rules=(
+            PolicyRule(Action.DELEGATE, Decision.ALLOW, path=str(tmp_path)),
+            PolicyRule(Action.EXECUTE, Decision.ALLOW, path=str(tmp_path)),
+        )
+    )
+    registry = SubagentRegistry(tmp_path, policy=policy)
+    started = threading.Event()
+    release = threading.Event()
+
+    def worker(agent):
+        started.set()
+        release.wait(timeout=2)
+        return "allowed"
+
+    row = registry.create("worker", "worker", worker=worker)
+    registry.send_message("worker", "start")
+    assert started.wait(timeout=1)
+    thread = registry._threads["worker"]
+    release.set()
+    thread.join(timeout=2)
+
+    assert row.result == "allowed"
+    assert row.status is AgentStatus.INACTIVE
+
+
+def test_delegate_deny_has_no_agent_or_cwd_side_effects(tmp_path):
+    registry = SubagentRegistry(tmp_path, policy=Policy())
+    path = tmp_path / ".sandboxlab-agents" / "worker"
+
+    with pytest.raises(PolicyDeniedError):
+        registry.create("worker", "worker")
+
+    assert not path.exists()
+    with pytest.raises(SubagentNotFoundError):
+        registry.get("worker")
+
+
+def test_execute_deny_has_no_message_or_thread_side_effects(tmp_path):
+    policy = Policy(
+        rules=(
+            PolicyRule(Action.DELEGATE, Decision.ALLOW, path=str(tmp_path)),
+            PolicyRule(Action.EXECUTE, Decision.DENY, path=str(tmp_path)),
+        )
+    )
+    registry = SubagentRegistry(tmp_path, policy=policy)
+    row = registry.create("worker", "worker", worker=lambda agent: "unexpected")
+
+    with pytest.raises(PolicyDeniedError):
+        registry.send_message("worker", "start")
+
+    assert registry.messages("worker") == []
+    assert "worker" not in registry._threads
+    assert row.status is AgentStatus.INACTIVE
+    assert row.result is None
+
+
+def test_delegate_ask_requires_explicit_one_shot_approval(tmp_path):
+    policy = Policy(
+        rules=(PolicyRule(Action.DELEGATE, Decision.ASK, path=str(tmp_path)),)
+    )
+    approvals = ApprovalManager(policy)
+    registry = SubagentRegistry(tmp_path, policy=policy, approvals=approvals)
+    path = tmp_path / ".sandboxlab-agents" / "worker"
+
+    with pytest.raises(ApprovalRequiredError):
+        registry.create("worker", "worker")
+    request = approvals.request(Action.DELEGATE, path=path)
+    with pytest.raises(ApprovalRequiredError):
+        registry.create("worker", "worker", approval_id=request.id)
+    assert approvals.approve(request.id)
+
+    row = registry.create("worker", "worker", approval_id=request.id)
+
+    assert row.cwd == path
+    assert approvals.get(request.id).status is ApprovalStatus.CONSUMED
+    with pytest.raises(ApprovalRequiredError):
+        registry.create("other", "other", cwd=path, approval_id=request.id)
+    with pytest.raises(SubagentNotFoundError):
+        registry.get("other")
+
+
+def test_execute_ask_requires_explicit_one_shot_approval(tmp_path):
+    policy = Policy(
+        rules=(
+            PolicyRule(Action.DELEGATE, Decision.ALLOW, path=str(tmp_path)),
+            PolicyRule(Action.EXECUTE, Decision.ASK, path=str(tmp_path)),
+        )
+    )
+    approvals = ApprovalManager(policy)
+    registry = SubagentRegistry(tmp_path, policy=policy, approvals=approvals)
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def worker(agent):
+        calls.append(agent)
+        started.set()
+        release.wait(timeout=2)
+        return "approved"
+
+    row = registry.create("worker", "worker", worker=worker)
+    with pytest.raises(ApprovalRequiredError):
+        registry.send_message("worker", "missing token")
+    request = approvals.request(Action.EXECUTE, path=row.cwd)
+    with pytest.raises(ApprovalRequiredError):
+        registry.send_message("worker", "not approved", approval_id=request.id)
+    assert registry.messages("worker") == []
+    assert approvals.approve(request.id)
+
+    registry.send_message("worker", "approved", approval_id=request.id)
+    assert started.wait(timeout=1)
+    thread = registry._threads["worker"]
+    release.set()
+    thread.join(timeout=2)
+
+    assert row.result == "approved"
+    assert calls == [row]
+    assert approvals.get(request.id).status is ApprovalStatus.CONSUMED
+    with pytest.raises(ApprovalRequiredError):
+        registry.send_message("worker", "reuse", approval_id=request.id)
+    assert len(registry.messages("worker")) == 1
+
+
+def test_sender_must_exist_and_cannot_spoof_parent_or_recipient(tmp_path):
+    registry = SubagentRegistry(tmp_path)
+    registry.create("worker", "worker")
+
+    with pytest.raises(SubagentNotFoundError):
+        registry.send_message("worker", "bad sender", sender="missing")
+    with pytest.raises(SubagentError):
+        registry.send_message("worker", "self", sender="worker")
+    with pytest.raises(SubagentError):
+        registry.create("nested", "nested", parent="lead", sender="worker")
+
+    registry.send_message("worker", "from lead")
+    registry.send_message("lead", "reply", sender="worker")
+    assert registry.messages("worker")[0].sender == "lead"
+    assert registry.messages("lead")[0].sender == "worker"
+
+
+def test_root_and_cwd_reject_symlinks_and_parent_traversal(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    root_link = tmp_path / "root-link"
+    root_link.symlink_to(root, target_is_directory=True)
+    with pytest.raises(PathSecurityError):
+        SubagentRegistry(root_link)
+
+    registry = SubagentRegistry(root)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    cwd_link = root / "cwd-link"
+    cwd_link.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(PathSecurityError):
+        registry.create("linked", "linked", cwd=cwd_link)
+    with pytest.raises(PathSecurityError):
+        registry.create("escape", "escape", cwd=root / ".." / "escape")
+
+    agents_dir = root / ".sandboxlab-agents"
+    agents_dir.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(PathSecurityError):
+        registry.create("worker", "worker")
+    assert [row.name for row in registry.list()] == ["lead"]
+
+
+def test_running_worker_observes_cancel_event_and_reaches_final_state(tmp_path):
+    registry = SubagentRegistry(tmp_path)
+    started = threading.Event()
+
+    def worker(agent):
+        started.set()
+        if agent.cancel_event.wait(timeout=2):
+            return "cancelled"
+        return "cancel event was not set"
+
+    row = registry.create("worker", "worker", worker=worker)
+    registry.send_message("worker", "start")
+    assert started.wait(timeout=1)
+    thread = registry._threads["worker"]
+
+    assert registry.cancel("worker") == ["worker"]
+    assert row.cancel_event.is_set()
+    assert row.status is AgentStatus.STOPPING
+    thread.join(timeout=2)
+
+    assert not thread.is_alive()
+    assert row.result == "cancelled"
+    assert row.status is AgentStatus.INACTIVE
+    assert row.finished_at is not None
+    assert "worker" not in registry._threads
