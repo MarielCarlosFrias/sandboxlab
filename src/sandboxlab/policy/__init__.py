@@ -1,9 +1,16 @@
 """Explicit, fail-closed policies, approvals and confined file tools."""
 
-from .approvals import ApprovalManager, ApprovalRequest, ApprovalStatus, AuditEvent
+from .approvals import (
+    ApprovalManager,
+    ApprovalRequest,
+    ApprovalStatus,
+    AuditEvent,
+    PersistentApprovalManager,
+)
 from .errors import (
     ApprovalDeniedError,
     ApprovalError,
+    ApprovalIntegrityError,
     ApprovalRequiredError,
     FileLimitError,
     PathSecurityError,
@@ -19,6 +26,7 @@ __all__ = [
     "Action",
     "ApprovalDeniedError",
     "ApprovalError",
+    "ApprovalIntegrityError",
     "ApprovalManager",
     "ApprovalRequest",
     "ApprovalRequiredError",
@@ -29,6 +37,7 @@ __all__ = [
     "FileTools",
     "PathGuard",
     "PathSecurityError",
+    "PersistentApprovalManager",
     "Policy",
     "PolicyConfigError",
     "PolicyDeniedError",

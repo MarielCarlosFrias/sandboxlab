@@ -21,6 +21,10 @@ class ApprovalError(PolicyError):
     """Base class for approval failures."""
 
 
+class ApprovalIntegrityError(ApprovalError):
+    """Persisted approval state or its audit chain was tampered with."""
+
+
 class ApprovalDeniedError(ApprovalError, PermissionError):
     """An approval was requested for an action that is not ASK."""
 

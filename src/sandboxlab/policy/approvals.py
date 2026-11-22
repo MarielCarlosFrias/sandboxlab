@@ -7,15 +7,18 @@ import json
 import math
 import os
 import secrets
+import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from ._paths import canonical_path, normalize_host
-from .errors import ApprovalDeniedError
+from .errors import ApprovalDeniedError, ApprovalIntegrityError
 from .policy import Action, Decision, Policy, _action, _decision, _port
 
 
@@ -358,3 +361,231 @@ class ApprovalManager:
 
     def verify_audit_chain(self, events: Iterable[AuditEvent] | None = None) -> bool:
         return self.verify_audit(events)
+
+
+class PersistentApprovalManager(ApprovalManager):
+    """SQLite-backed ApprovalManager with atomic, cross-process one-shot use."""
+
+    def __init__(
+        self,
+        policy: Policy | None = None,
+        *,
+        persistence_path: str | os.PathLike[str],
+        default_ttl_s: float = 300.0,
+        max_ttl_s: float = 3600.0,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        super().__init__(
+            policy,
+            default_ttl_s=default_ttl_s,
+            max_ttl_s=max_ttl_s,
+            clock=clock,
+        )
+        self.persistence_path = Path(persistence_path).expanduser()
+        self.persistence_path.parent.mkdir(parents=True, exist_ok=True)
+        self._initialize_storage()
+        with self._persistent_operation():
+            pass
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(
+            self.persistence_path, timeout=5, isolation_level=None
+        )
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA synchronous=FULL")
+        connection.execute("PRAGMA busy_timeout=5000")
+        return connection
+
+    def _initialize_storage(self) -> None:
+        with self._connect() as connection:
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS approvals (
+                    id TEXT PRIMARY KEY,
+                    action TEXT NOT NULL,
+                    path TEXT,
+                    host TEXT,
+                    port INTEGER,
+                    created_at REAL NOT NULL,
+                    expires_at REAL NOT NULL,
+                    approved INTEGER NOT NULL,
+                    consumed INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS approval_audit (
+                    sequence INTEGER PRIMARY KEY,
+                    timestamp REAL NOT NULL,
+                    event TEXT NOT NULL,
+                    request_id TEXT,
+                    action TEXT,
+                    path TEXT,
+                    host TEXT,
+                    port INTEGER,
+                    reason TEXT,
+                    previous_hash TEXT NOT NULL,
+                    hash TEXT NOT NULL
+                );
+                """
+            )
+
+    @contextmanager
+    def _persistent_operation(self) -> Iterator[sqlite3.Connection]:
+        with self._lock:
+            connection = self._connect()
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                self._load(connection)
+                try:
+                    yield connection
+                except ApprovalDeniedError:
+                    self._save(connection)
+                    connection.commit()
+                    raise
+                except Exception:
+                    connection.rollback()
+                    raise
+                else:
+                    self._save(connection)
+                    connection.commit()
+            except Exception:
+                if connection.in_transaction:
+                    connection.rollback()
+                raise
+            finally:
+                connection.close()
+
+    def _load(self, connection: sqlite3.Connection) -> None:
+        try:
+            entries: dict[str, _Entry] = {}
+            for row in connection.execute("SELECT * FROM approvals"):
+                request = ApprovalRequest(
+                    id=row["id"],
+                    action=Action(row["action"]),
+                    path=row["path"],
+                    host=row["host"],
+                    port=row["port"],
+                    created_at=float(row["created_at"]),
+                    expires_at=float(row["expires_at"]),
+                    status=ApprovalStatus.PENDING,
+                )
+                entries[request.id] = _Entry(
+                    request,
+                    approved=bool(row["approved"]),
+                    consumed=bool(row["consumed"]),
+                )
+            audit = [
+                AuditEvent(
+                    sequence=row["sequence"],
+                    timestamp=float(row["timestamp"]),
+                    event=row["event"],
+                    request_id=row["request_id"],
+                    action=row["action"],
+                    path=row["path"],
+                    host=row["host"],
+                    port=row["port"],
+                    reason=row["reason"],
+                    previous_hash=row["previous_hash"],
+                    hash=row["hash"],
+                )
+                for row in connection.execute(
+                    "SELECT * FROM approval_audit ORDER BY sequence"
+                )
+            ]
+            previous = _GENESIS_HASH
+            for sequence, event in enumerate(audit, 1):
+                if event.sequence != sequence or event.previous_hash != previous:
+                    raise ApprovalIntegrityError("Cadeia de aprovações quebrada")
+                if event.hash != self._hash(event):
+                    raise ApprovalIntegrityError("Auditoria de aprovações adulterada")
+                previous = event.hash
+        except ApprovalIntegrityError:
+            raise
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ApprovalIntegrityError("Estado de aprovações inválido") from exc
+        self._entries = entries
+        self._audit = audit
+        self._audit_head = previous
+
+    def _save(self, connection: sqlite3.Connection) -> None:
+        connection.execute("DELETE FROM approvals")
+        connection.executemany(
+            """
+            INSERT INTO approvals (
+                id, action, path, host, port, created_at, expires_at, approved, consumed
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    entry.request.id,
+                    entry.request.action.value,
+                    entry.request.path,
+                    entry.request.host,
+                    entry.request.port,
+                    entry.request.created_at,
+                    entry.request.expires_at,
+                    int(entry.approved),
+                    int(entry.consumed),
+                )
+                for entry in self._entries.values()
+            ],
+        )
+        connection.execute("DELETE FROM approval_audit")
+        connection.executemany(
+            """
+            INSERT INTO approval_audit (
+                sequence, timestamp, event, request_id, action, path, host, port,
+                reason, previous_hash, hash
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    event.sequence,
+                    event.timestamp,
+                    event.event,
+                    event.request_id,
+                    event.action,
+                    event.path,
+                    event.host,
+                    event.port,
+                    event.reason,
+                    event.previous_hash,
+                    event.hash,
+                )
+                for event in self._audit
+            ],
+        )
+
+    def request(self, *args, **kwargs) -> ApprovalRequest:
+        with self._persistent_operation():
+            return super().request(*args, **kwargs)
+
+    def get(self, request_id: str | ApprovalRequest) -> ApprovalRequest | None:
+        with self._persistent_operation():
+            return super().get(request_id)
+
+    def approve(self, request_id: str | ApprovalRequest) -> bool:
+        with self._persistent_operation():
+            return super().approve(request_id)
+
+    def consume(self, request_id: str | ApprovalRequest, *args, **kwargs) -> bool:
+        with self._persistent_operation():
+            return super().consume(request_id, *args, **kwargs)
+
+    @property
+    def audit_log(self) -> tuple[AuditEvent, ...]:
+        with self._persistent_operation():
+            return super().audit_log
+
+    @property
+    def audit_head(self) -> str:
+        with self._persistent_operation():
+            return super().audit_head
+
+    def verify_audit(self, events: Iterable[AuditEvent] | None = None) -> bool:
+        try:
+            with self._persistent_operation():
+                return super().verify_audit(events)
+        except ApprovalIntegrityError:
+            if events is None:
+                return False
+            raise
