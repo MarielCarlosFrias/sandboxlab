@@ -61,6 +61,46 @@ def _target(tmp_path, prog, kind):
     return root
 
 
+def test_warm_pool_is_injected_only_for_qemu(fake_env, monkeypatch):
+    _, prog = fake_env
+    from pathlib import Path
+
+    from sandboxlab.backends import qemu_vm
+
+    pool = object()
+    created = []
+
+    class FakeQemu:
+        name = "qemu-microvm"
+        isolation_level = 0
+
+        def __init__(self, warm_pool=None):
+            if warm_pool is not None:
+                created.append(warm_pool)
+
+        def _require_ready(self, caps):
+            return Path("/fake/image")
+
+        def execute(self, req, caps, profile, report, settings):
+            assert req.warm_pool is True
+            report.result.exit_code = 0
+            return report
+
+    monkeypatch.setattr(qemu_vm, "QemuVmBackend", FakeQemu)
+    monkeypatch.setattr(engine, "select_backend", lambda caps, profile, allow_weak=False: FakeQemu())
+    from sandboxlab.vm import warm_pool
+    monkeypatch.setattr(warm_pool, "get_shared_pool", lambda image, caps, profile: pool)
+    engine.run(RunRequest(binary=prog, warm_pool=True))
+    assert created == [pool]
+
+
+def test_warm_pool_is_rejected_for_non_qemu_backend(fake_env):
+    fake, prog = fake_env
+    with pytest.raises(IsolationUnavailableError, match="qemu-microvm"):
+        engine.run(RunRequest(binary=prog, warm_pool=True))
+    assert not fake.calls
+
+
 def test_run_uses_single_entry_point(fake_env):
     fake, prog = fake_env
     req = RunRequest(binary=prog)

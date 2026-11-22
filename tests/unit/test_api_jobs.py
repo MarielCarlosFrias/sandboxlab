@@ -72,6 +72,25 @@ def _wait_api_status(client, job_id, status, timeout=3):
     pytest.fail(f"job {job_id} did not reach {status}: {response.json()}")
 
 
+def test_warm_pool_flag_is_forwarded(client_factory):
+    seen = []
+
+    def check(request, **kwargs):
+        seen.append(request.warm_pool)
+        return _report(request)
+
+    with client_factory(check) as (client, _runner):
+        response = client.post(
+            "/jobs",
+            json={"binary": "/fake", "warm_pool": True},
+            headers=_auth(client),
+        )
+        assert response.status_code == 202
+        job_id = response.json()["id"]
+        _wait_api_status(client, job_id, "succeeded")
+        assert seen == [True]
+
+
 def test_submit_get_report_events_and_auth(client_factory):
     with client_factory() as (client, runner):
         assert client.post("/jobs", json={"binary": "/fake"}).status_code == 401
