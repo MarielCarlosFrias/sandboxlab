@@ -32,7 +32,7 @@ negativos, documentação e evidência real no ambiente aplicável.
    skips; launcher com I/O normal preservado e chamadas perigosas bloqueadas.
    Benchmarks: help <200 ms, RSS <60 MiB, probe <20 ms e bwrap <300 ms na
    amostra válida; boot VM continua acima de 1,5 s e fica para otimização.
-3. **VM para aplicações reais — 9p e warm-pool CONCLUÍDOS; meta fria pendente:**
+3. **VM para aplicações reais — 9p, warm-pool e meta fria CONCLUÍDOS:**
    bundles e runtimes dinâmicos/Python por 9p read-only, sem limite de 8 MB,
    fallback explícito VFAT/vsock, relatório de transporte/mounts e prova EROFS.
    Evidência: 391 testes passados e 3 skips; selftest 12/12, Python dinâmico e
@@ -41,9 +41,9 @@ negativos, documentação e evidência real no ambiente aplicável.
    1500 ms continua PENDENTE; opções ACPI/loglevel/PMU não melhoraram o boot.
    Detalhes reproduzíveis em docs/MINIMAL_KERNEL.md. Warm-pool opt-in
    implementado com reset, leases, cancelamento destrutivo e testes reais;
-   vm_warm_acquire.p95=0,025 ms, pool_boot_ms=1782. O benchmark frio continua
-   acima de 1500 ms e não é apresentado como cumprido. Ver
-   docs/VM_WARM_POOL_DESIGN.md.
+   vm_warm_acquire.p95=0,025 ms. Benchmark frio oficial vm_boot.p95=392,1 ms,
+   abaixo da meta de 1500 ms; selftest 12/12 e runtime/bundle passaram. Ver
+   docs/VM_WARM_POOL_DESIGN.md e docs/MINIMAL_KERNEL.md.
 4. **Cadeia de fornecimento — CONCLUÍDA:** manifesto canónico e SBOM,
    initramfs reproduzível, assinatura/verificação minisign com chaves locais,
    instalação/atualização/remoção com staging e rollback. Evidência: 398 testes

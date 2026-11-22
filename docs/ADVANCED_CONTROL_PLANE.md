@@ -83,6 +83,7 @@ host.
   Assinatura/verificação real e rejeição de adulteração passaram. O executável
   pode ser escolhido com `SANDBOXLAB_MINISIGN`.
 - Warm-pool real opt-in: `vm_warm_acquire.p95=0,025 ms`, `pool_boot_ms=1782`;
-  repetições também ficaram abaixo de 0,03 ms. O benchmark frio continua
-  separado e acima de 1500 ms; outras métricas foram degradadas por contenção
-  do host, não apresentadas como metas frias cumpridas.
+  repetições também ficaram abaixo de 0,03 ms. Benchmark frio oficial posterior:
+  `vm_boot.p95=392,1 ms`, com todas as métricas do benchmark dentro das metas.
+  O guest usa época sintética por `sandboxlab_no_rtc=1`; o host mantém os
+  timestamps dos relatórios.

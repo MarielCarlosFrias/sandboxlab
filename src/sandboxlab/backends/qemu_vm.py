@@ -85,14 +85,24 @@ def initrd_path(img: Path) -> Path:
     return img / "initrd.img"
 
 
-def _host_tsc_khz() -> int | None:
-    """Best-effort host TSC frequency in kHz for the minimal kernel."""
-    if os.name != "posix":
-        return None
-    try:
-        text = Path("/proc/cpuinfo").read_text(encoding="utf-8")
-    except OSError:
-        return None
+def _tsc_khz_from_cpuinfo(text: str) -> int | None:
+    for line in text.splitlines():
+        if line.lower().startswith("model name") and "@" in line:
+            try:
+                frequency = (
+                    line.rsplit("@", 1)[1]
+                    .strip()
+                    .split()[0]
+                    .replace("GHz", "")
+                    .replace("MHz", "")
+                    .strip()
+                )
+                if "GHz" in line:
+                    return round(float(frequency) * 1_000_000)
+                if "MHz" in line:
+                    return round(float(frequency) * 1000)
+            except (ValueError, IndexError):
+                pass
     for line in text.splitlines():
         if line.lower().startswith("cpu mhz"):
             try:
@@ -101,6 +111,24 @@ def _host_tsc_khz() -> int | None:
                 return None
             return round(mhz * 1000) if mhz > 0 else None
     return None
+
+
+def _host_tsc_khz() -> int | None:
+    """Best-effort invariant TSC frequency, not the current turbo frequency."""
+    if os.name != "posix":
+        return None
+    try:
+        base = Path("/sys/devices/system/cpu/cpu0/cpufreq/base_frequency")
+        if base.is_file():
+            value = int(base.read_text(encoding="ascii").strip())
+            if value > 0:
+                return value
+    except (OSError, ValueError):
+        pass
+    try:
+        return _tsc_khz_from_cpuinfo(Path("/proc/cpuinfo").read_text(encoding="utf-8"))
+    except OSError:
+        return None
 
 
 def _image_kernel_profile(img: Path) -> str:
@@ -144,7 +172,7 @@ def build_qemu_command(
                 "Não consegui determinar a frequência TSC do host para a imagem "
                 "minimal. Usa a imagem de kernel completa."
             )
-        append += f" tsc_early_khz={tsc_khz}"
+        append += f" tsc_early_khz={tsc_khz} sandboxlab_no_rtc=1"
     if ninep_mounts is not None:
         if set(ninep_mounts) != set(_NINEP_TAGS):
             raise InternalError(

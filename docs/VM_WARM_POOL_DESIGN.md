@@ -1,9 +1,10 @@
 # Alternativa para boot abaixo de 1500 ms: warm-pool ou snapshots
 
-O kernel minimalista reduziu o custo de arranque e a memória, mas o benchmark
-oficial frio continua acima de 1500 ms nesta máquina. O warm-pool descrito aqui
-foi implementado de forma opt-in e medido separadamente; o boot frio não é
-escondido nem apresentado como cumprimento da meta fria.
+O kernel minimalista reduziu o custo de arranque e a memória. O warm-pool
+descrito aqui foi implementado de forma opt-in e medido separadamente. Após a
+remoção da espera RTC, o benchmark frio oficial atingiu `vm_boot.p95=392,1 ms`,
+cumprindo também a meta fria nesta máquina; nenhuma das duas medições é
+confundida com a outra.
 
 ## Princípio
 

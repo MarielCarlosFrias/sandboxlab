@@ -24,6 +24,8 @@ make tinyconfig
 scripts/kconfig/merge_config.sh -m .config "$REPO/src/sandboxlab/vm/kernel-minimal.fragment"
 patch -p1 < "$REPO/src/sandboxlab/vm/patches/0001-tsc-early-khz-skip-calibration.patch"
 patch -p1 < "$REPO/src/sandboxlab/vm/patches/0002-disable-serio.patch"
+patch -p1 < "$REPO/src/sandboxlab/vm/patches/0003-acpi-without-pnp.patch"
+patch -p1 < "$REPO/src/sandboxlab/vm/patches/0004-skip-rtc-read.patch"
 make olddefconfig
 make -j2
 ```
@@ -42,14 +44,20 @@ SANDBOXLAB_VM_KERNEL_PROFILE=minimal SANDBOXLAB_VM_KERNEL_CONFIG="$SRC/.config" 
 
 O manifesto contém `kernel_profile=minimal`. O backend obtém
 `tsc_early_khz` de `/proc/cpuinfo` por execução, sem hardcode da frequência
-3100000 usada nos testes. Se não conseguir determiná-la, recusa o arranque em
-vez de inventar uma frequência.
+3100000 usada nos testes. Prefere `base_frequency` e a frequência nominal do
+modelo, evitando a frequência turbo atual. Se não conseguir determiná-la,
+recusa o arranque em vez de inventar uma frequência.
+
+A opção `sandboxlab_no_rtc=1` evita a espera de um segundo na leitura CMOS.
+O guest usa uma época sintética; `started_at` e os relatórios continuam a ser
+gerados pelo host. Não é uma alteração de isolamento nem uma leitura de tempo
+confiável do hardware.
 
 ## Evidência e limite atual
 
 - selftest: 12/12 OK; `ola.sh`, Python dinâmico e bundles passam.
 - Memória de pico QEMU observada numa execução simples: cerca de 80 MB, contra
   aproximadamente 157 MB na imagem completa anterior.
-- Benchmark oficial com três amostras e um warmup: `vm_boot.p95=1836,8 ms`.
-- **A meta de 1500 ms continua pendente.** A imagem é uma melhoria funcional,
-  não uma declaração de cumprimento da meta de desempenho.
+- Benchmark oficial com três amostras e um warmup: `vm_boot.p95=392,1 ms`.
+- **A meta fria de 1500 ms foi cumprida nesta máquina.** O boot observado no
+  selftest foi 392 ms, sem remover o 9p, vsock, privilégios ou verificações.

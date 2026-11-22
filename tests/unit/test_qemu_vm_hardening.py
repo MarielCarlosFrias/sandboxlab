@@ -404,6 +404,16 @@ def test_standard_profile_does_not_append_tsc(tmp_path, monkeypatch):
     assert "tsc_early_khz" not in append
 
 
+def test_tsc_parser_prefers_nominal_model_frequency():
+    text = "model name : Intel(R) Core(TM) i5-4440 CPU @ 3.10GHz\ncpu MHz : 3292.459\n"
+    assert qemu._tsc_khz_from_cpuinfo(text) == 3100000
+
+
+def test_tsc_parser_falls_back_to_current_mhz():
+    text = "cpu MHz : 3292.459\n"
+    assert qemu._tsc_khz_from_cpuinfo(text) == 3292459
+
+
 def test_vsock_send_honors_cancellation():
     event = threading.Event()
 

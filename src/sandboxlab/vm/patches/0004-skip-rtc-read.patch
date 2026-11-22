@@ -1,0 +1,30 @@
+--- a/arch/x86/kernel/rtc.c
++++ b/arch/x86/kernel/rtc.c
+@@ -32,6 +32,15 @@
+  * jump to the next second precisely 500 ms later. Check the Motorola
+  * MC146818A or Dallas DS12887 data sheet for details.
+  */
++static bool sandboxlab_no_rtc;
++
++static int __init sandboxlab_no_rtc_setup(char *str)
++{
++	sandboxlab_no_rtc = true;
++	return 1;
++}
++__setup("sandboxlab_no_rtc", sandboxlab_no_rtc_setup);
++
+ int mach_set_cmos_time(const struct timespec64 *now)
+ {
+ 	unsigned long long nowtime = now->tv_sec;
+@@ -57,6 +66,11 @@
+ {
+ 	struct rtc_time tm;
+ 
++	if (sandboxlab_no_rtc) {
++		now->tv_sec = now->tv_nsec = 0;
++		return;
++	}
++
+ 	/*
+ 	 * If pm_trace abused the RTC as storage, set the timespec to 0,
+ 	 * which tells the caller that this RTC value is unusable.
