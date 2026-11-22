@@ -13,6 +13,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 GUEST_SOURCES = ("agent.c", "init.c")
+WEB_SOURCES = ("index.html", "app.css", "app.js")
 
 
 @pytest.fixture(scope="session")
@@ -57,6 +58,8 @@ def test_wheel_and_sdist_contain_guest_c_sources(distributions):
             name for name in names if name.endswith(".dist-info/METADATA")
         )
         metadata = wheel.read(metadata_name).decode("utf-8")
+        for name in WEB_SOURCES:
+            assert f"sandboxlab/web/static/{name}" in names
 
     with tarfile.open(distributions["sdist"], "r:gz") as sdist:
         names = set(sdist.getnames())
@@ -64,6 +67,10 @@ def test_wheel_and_sdist_contain_guest_c_sources(distributions):
             assert any(
                 name.endswith(f"/src/sandboxlab/vm/{source}") for name in names
             ), f"{source} em falta no sdist"
+        for name in WEB_SOURCES:
+            assert any(
+                member.endswith(f"/src/sandboxlab/web/static/{name}") for member in names
+            ), f"{name} em falta no sdist"
 
     requirement = next(
         (
@@ -93,3 +100,4 @@ def test_pyinstaller_specs_bundle_each_guest_c_source(spec_name):
     datas = set(ast.literal_eval(datas_keyword.value))
     for source in GUEST_SOURCES:
         assert (f"src/sandboxlab/vm/{source}", "sandboxlab/vm") in datas
+    assert ("src/sandboxlab/web/static", "sandboxlab/web/static") in datas

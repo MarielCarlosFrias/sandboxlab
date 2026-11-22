@@ -92,6 +92,8 @@ def _header_token(
 
 
 def create_app(*, job_runner: JobRunner | None = None) -> FastAPI:
+    from ..core.config import data_dir
+
     token = get_or_create_token()
     if job_runner is None:
         from ..core.config import data_dir
@@ -338,4 +340,15 @@ def create_app(*, job_runner: JobRunner | None = None) -> FastAPI:
             await asyncio.sleep(0.3)
         await ws.close()
 
+    from ..core.artifacts import ArtifactStore
+    from ..web.app import create_web_app
+
+    app.mount(
+        "/web",
+        create_web_app(
+            job_runner=runner,
+            artifact_store=ArtifactStore(data_dir() / "artifacts"),
+            token=token,
+        ),
+    )
     return app

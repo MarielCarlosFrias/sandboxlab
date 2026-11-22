@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="pt">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>SandboxLab — Consola</title>
+  <link rel="stylesheet" href="static/app.css">
+  <script src="static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">AMBIENTE LOCAL</p>
+      <h1>SandboxLab</h1>
+      <p class="subtitle">Execuções isoladas, eventos e artefactos verificados.</p>
+    </div>
+    <p id="connection-state" class="connection" role="status">Autenticação necessária</p>
+  </header>
+
+  <main>
+    <section id="auth-panel" class="panel auth-panel" aria-labelledby="auth-title">
+      <h2 id="auth-title">Abrir consola</h2>
+      <p>Introduz o mesmo token usado pela API local. Ele não é colocado nos URLs.</p>
+      <form id="auth-form">
+        <label for="token">Token da API</label>
+        <div class="inline-form">
+          <input id="token" name="token" type="password" autocomplete="current-password" required>
+          <button type="submit">Entrar</button>
+        </div>
+      </form>
+    </section>
+
+    <div id="console" hidden>
+      <div class="toolbar">
+        <div>
+          <p class="eyebrow">VISÃO GERAL</p>
+          <h2>Jobs</h2>
+        </div>
+        <div class="toolbar-actions">
+          <label for="status-filter">Estado</label>
+          <select id="status-filter">
+            <option value="">Todos</option>
+            <option value="queued">queued</option>
+            <option value="running">running</option>
+            <option value="succeeded">succeeded</option>
+            <option value="failed">failed</option>
+            <option value="cancelled">cancelled</option>
+          </select>
+          <button id="refresh" type="button">Atualizar</button>
+          <button id="logout" type="button" class="secondary">Sair</button>
+        </div>
+      </div>
+
+      <p id="message" class="message" role="alert" aria-live="polite"></p>
+
+      <div class="workspace">
+        <section class="panel jobs-panel" aria-labelledby="jobs-title">
+          <div class="section-heading">
+            <h3 id="jobs-title">Fila e histórico</h3>
+            <span id="job-count" class="count">0</span>
+          </div>
+          <ul id="job-list" class="job-list"></ul>
+          <p id="jobs-empty" class="empty">Nenhum job neste filtro.</p>
+        </section>
+
+        <section id="detail-panel" class="panel detail-panel" aria-labelledby="detail-title" hidden>
+          <div class="section-heading">
+            <div>
+              <p class="eyebrow">DETALHE</p>
+              <h3 id="detail-title">Job</h3>
+            </div>
+            <span id="detail-status" class="status"></span>
+          </div>
+          <dl class="metadata">
+            <div><dt>Perfil</dt><dd id="detail-profile"></dd></div>
+            <div><dt>Criado</dt><dd id="detail-created"></dd></div>
+            <div><dt>Início</dt><dd id="detail-started"></dd></div>
+            <div><dt>Fim</dt><dd id="detail-finished"></dd></div>
+          </dl>
+          <button id="cancel-job" type="button" class="danger">Cancelar job</button>
+
+          <details open>
+            <summary>Relatório</summary>
+            <pre id="report-summary" class="json-view"></pre>
+          </details>
+
+          <details open>
+            <summary>Logs <span class="untrusted">não fidedignos</span></summary>
+            <h4>stdout</h4>
+            <pre id="stdout" class="log-view"></pre>
+            <h4>stderr</h4>
+            <pre id="stderr" class="log-view"></pre>
+          </details>
+
+          <details open>
+            <summary>Eventos e auditoria</summary>
+            <ol id="event-list" class="event-list"></ol>
+          </details>
+
+          <section aria-labelledby="artifacts-title">
+            <div class="section-heading">
+              <h4 id="artifacts-title">Artefactos</h4>
+              <span id="artifact-count" class="count">0</span>
+            </div>
+            <p class="hint">SHA256 verificado antes de cada download.</p>
+            <ul id="artifact-list" class="artifact-list"></ul>
+            <p id="artifacts-empty" class="empty">Sem artefactos ligados a este relatório.</p>
+            <form id="upload-form" class="upload-form">
+              <label for="artifact-file">Adicionar artefacto</label>
+              <input id="artifact-file" type="file" required>
+              <button type="submit" class="secondary">Carregar</button>
+            </form>
+          </section>
+        </section>
+
+        <aside id="no-selection" class="panel placeholder">
+          <h3>Seleciona um job</h3>
+          <p>Consulta o relatório, acompanha logs e eventos ou descarrega artefactos.</p>
+        </aside>
+      </div>
+    </div>
+  </main>
+  <footer>Dados não fidedignos são apresentados apenas como texto.</footer>
+</body>
+</html>
