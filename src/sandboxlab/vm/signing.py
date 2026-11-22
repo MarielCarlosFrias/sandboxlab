@@ -20,8 +20,8 @@ SIGNATURE_NAME = "SHA256SUMS.minisig"
 SUMS_NAME = "SHA256SUMS"
 MINISIGN_HELP = (
     "A assinatura requer o executável 'minisign', que não foi encontrado no "
-    "PATH. Instala o minisign com o gestor de pacotes do teu sistema e "
-    "fornece explicitamente as chaves locais. Nenhuma imagem foi instalada "
+    "PATH. Instala o minisign ou define SANDBOXLAB_MINISIGN com o caminho "
+    "executável e fornece explicitamente as chaves locais. Nenhuma imagem foi instalada "
     "ou alterada."
 )
 
@@ -60,10 +60,21 @@ def _regular_file(value: str | Path, label: str) -> Path:
 
 def minisign_executable() -> str:
     """Return minisign or fail closed with an actionable dependency error."""
+    override = os.environ.get("SANDBOXLAB_MINISIGN")
+    if override:
+        candidate = Path(override).expanduser()
+        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+            raise MinisignUnavailableError(
+                f"SANDBOXLAB_MINISIGN não é um executável válido: {candidate}."
+            )
+        return str(candidate)
     executable = shutil.which("minisign")
-    if executable is None:
-        raise MinisignUnavailableError(MINISIGN_HELP)
-    return executable
+    if executable is not None:
+        return executable
+    cached = Path.home() / ".cache/sandboxlab/minisign/root/usr/bin/minisign"
+    if cached.is_file() and os.access(cached, os.X_OK):
+        return str(cached)
+    raise MinisignUnavailableError(MINISIGN_HELP)
 
 
 def _run(argv: list[str], action: str) -> None:

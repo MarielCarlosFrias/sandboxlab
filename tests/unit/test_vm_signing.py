@@ -42,6 +42,7 @@ def fake_minisign(tmp_path, monkeypatch):
     )
     executable.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.defpath}")
+    monkeypatch.setenv("SANDBOXLAB_MINISIGN", str(executable))
     return executable
 
 
@@ -95,6 +96,7 @@ def test_secret_key_must_not_be_group_or_world_readable(fake_minisign, tmp_path)
 
 def test_missing_minisign_fails_closed(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("SANDBOXLAB_MINISIGN", str(tmp_path / "missing"))
     artefact = tmp_path / "program"
     artefact.write_bytes(b"payload")
     with pytest.raises(MinisignUnavailableError):
