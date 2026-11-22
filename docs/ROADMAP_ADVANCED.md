@@ -52,14 +52,22 @@ negativos, documentação e evidência real no ambiente aplicável.
    relatório JSON e log append-only com hash chain. API POST/GET jobs, cancel
    e eventos integrada. Evidência: 412 testes passados e 3 skips; 27 testes
    focados no runner/endpoints.
-7. **SDK e políticas:** ferramentas tipadas, scopes de ficheiros/rede/processos,
-   allow/ask/deny e exceções de uma só operação com auditoria.
-8. **Orquestração:** scheduler com fusos, goals persistentes e subagentes com
-   árvore/mensagens/limites/cancelamento isolados.
-9. **Consola e artefactos:** interface Web autenticada, WebSocket, previews,
-   downloads e ligação artefacto↔execução↔relatório.
-10. **Revisão final:** testes funcionais, adversariais, concorrência, crashes,
-    distribuição, desempenho e documentação do que continua fora de âmbito.
+7. **SDK e políticas — CONCLUÍDO:** ferramentas tipadas, scopes de ficheiros,
+   rede/processos, allow/ask/deny e exceções one-shot com expiração, auditoria
+   hash-chain e API de avaliação/aprovação/consumo. Evidência: 23 testes SDK,
+   3 testes API; aprovações por processo e fail-closed após restart.
+8. **Orquestração — CONCLUÍDO:** scheduler RRULE com fusos/DST, poll/ack
+   explícitos, goals persistentes com revisões e subagentes com árvore,
+   mensagens e cancelamento. Evidência: 10 testes scheduler, 6 goals, 5
+   subagentes e 4 API. Não há chamada LLM ou entrega automática implícita.
+9. **Consola e artefactos — CONCLUÍDO:** interface Web autenticada em `/web`,
+   CSP, eventos/logs, cancelamento, uploads/downloads com SHA-256 e ligação
+   artefacto↔execução↔relatório. Evidência: 35 testes artefactos, 16 Web, 1
+   montagem e packaging wheel/sdist/PyInstaller.
+10. **Revisão final — EM CURSO:** 515 testes passados e 3 skips na suite
+    global. Restam benchmark VM <1500 ms ou alternativa de warm-pool efetiva,
+    validação real Windows/Podman quando existir e revisão adversarial final.
+    Não se declara CI remoto nem plataforma indisponível como validada.
 
 ## Baseline
 
