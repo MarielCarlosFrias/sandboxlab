@@ -73,3 +73,8 @@ host.
 - Probe real: `platform=linux`, `podman=false`, `wsl2=false`, `whpx=false`.
   Não existe validação Windows/WSL/WHPX nem Podman rootless nesta máquina.
   Essas plataformas permanecem não validadas, não simuladas.
+- `minisign 0.12` real instalado em cache local; `.deb` validado por SHA-256.
+  Assinatura/verificação real e rejeição de adulteração passaram. O executável
+  pode ser escolhido com `SANDBOXLAB_MINISIGN`.
+- Warm-pool real opt-in: `vm_warm_acquire.p95=0,025 ms`, `pool_boot_ms=1782`;
+  o benchmark frio continua separado e acima de 1500 ms.

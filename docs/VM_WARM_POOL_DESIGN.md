@@ -1,8 +1,9 @@
 # Alternativa para boot abaixo de 1500 ms: warm-pool ou snapshots
 
 O kernel minimalista reduziu o custo de arranque e a memória, mas o benchmark
-oficial continua acima de 1500 ms nesta máquina. Este documento regista a
-alternativa arquitetural, não uma implementação nem uma medição de warm-pool.
+oficial frio continua acima de 1500 ms nesta máquina. O warm-pool descrito aqui
+foi implementado de forma opt-in e medido separadamente; o boot frio não é
+escondido nem apresentado como cumprimento da meta fria.
 
 ## Princípio
 
@@ -51,5 +52,23 @@ hash da imagem e invalidado quando a imagem muda.
   pelo mesmo harness que mede o boot frio.
 - Sem warm-pool ativado por omissão enquanto estes testes não existirem.
 
+## Implementação e evidência real
+
+- `src/sandboxlab/vm/warm_pool.py`: `QemuWarmPool`, `WarmLease`, limites de
+  usos/timeout e registo process-local com encerramento `atexit`.
+- `QemuVmBackend(warm_pool=pool)`: cada execução abre uma conexão vsock nova,
+  reutiliza o QEMU, limpa `/work` no agente e atualiza apenas o conteúdo das
+  raízes 9p, sem as apagar.
+- Cancelamento, erro de protocolo ou timeout marca o lease como quebrado e
+  destrói/substitui a VM. O CID só é libertado no encerramento do worker.
+- `--warm-pool` em `run` e `warm_pool` nos pedidos API são opt-in. O pool é
+  process-local: uma CLI isolada paga o boot e fecha o pool à saída; jobs/API
+  podem reutilizar VMs enquanto o processo estiver ativo.
+- Benchmark real `vm_warm_acquire`: **p95=0,025 ms**, cinco amostras, um warmup;
+  `pool_boot_ms=1782`. Mede acquire/release sem payload, não é uma alegação de
+  execução completa abaixo de 1500 ms.
+- Testes reais: duas execuções consecutivas sem fuga de `secret.txt`, Python
+  dinâmico, bundle com imports/dados e cancelamento com substituição da VM.
+
 O desenho não altera o benchmark frio atual nem constitui evidência de que a
-meta foi cumprida.
+meta fria foi cumprida. O acquire quente não deve ser confundido com o boot frio.
