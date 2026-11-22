@@ -1,5 +1,7 @@
 """Scheduler, goals and agents through the authenticated REST API."""
 
+import time
+
 from fastapi.testclient import TestClient
 
 from sandboxlab.api import app as api_app
@@ -9,14 +11,14 @@ from sandboxlab.core.scheduler import Scheduler
 from sandboxlab.core.subagents import SubagentRegistry
 
 
-def _client(tmp_path, scheduler_handlers=None):
+def _client(tmp_path, scheduler_handlers=None, agent_registry=None):
     api_app.token_path = lambda: tmp_path / "api_token"
     runner = api_app.JobRunner(JobStore(tmp_path / "jobs.db"))
     app = api_app.create_app(
         job_runner=runner,
         scheduler=Scheduler(tmp_path / "schedule.db"),
         goal_store=GoalStore(tmp_path / "goals.db"),
-        agent_registry=SubagentRegistry(tmp_path / "agents"),
+        agent_registry=agent_registry or SubagentRegistry(tmp_path / "agents"),
         scheduler_handlers=scheduler_handlers,
     )
     client = TestClient(app)
@@ -129,6 +131,27 @@ def test_agents_messages_and_recursive_cancel(tmp_path):
     assert messages[0]["content"] == "start"
     cancelled = client.post("/agents/worker/cancel", headers=headers).json()
     assert cancelled["cancelled"] == ["worker"]
+    client.close()
+
+
+def test_worker_exception_is_returned_as_json(tmp_path):
+    registry = SubagentRegistry(tmp_path / "agents")
+
+    def fail(_agent):
+        raise RuntimeError("worker failed")
+
+    registry.create("worker", "failing worker", worker=fail)
+    client = _client(tmp_path, agent_registry=registry)
+    headers = _headers(tmp_path)
+    assert client.post("/agents/worker/messages", json={"content": "start"}, headers=headers).status_code == 200
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        row = client.get("/agents/worker", headers=headers).json()
+        if row["status"] == "inactive":
+            break
+        time.sleep(0.01)
+    assert row["status"] == "inactive"
+    assert row["result"] == {"error": "worker failed", "type": "RuntimeError"}
     client.close()
 
 

@@ -450,6 +450,14 @@ def create_app(
             raise HTTPException(409, str(exc)) from exc
 
     def agent_projection(row) -> dict:
+        result = row.result
+        if isinstance(result, BaseException):
+            result = {"error": str(result), "type": type(result).__name__}
+        elif result is not None and not isinstance(result, (str, int, float, bool)):
+            try:
+                json.dumps(result, allow_nan=False)
+            except (TypeError, ValueError):
+                result = {"repr": repr(result)[:2000]}
         return {
             "name": row.name,
             "description": row.description,
@@ -458,7 +466,7 @@ def create_app(
             "created_at": row.created_at,
             "finished_at": row.finished_at,
             "cancel_requested": row.cancel_event.is_set(),
-            "result": row.result,
+            "result": result,
         }
 
     @app.get("/agents", dependencies=[Depends(auth)])
