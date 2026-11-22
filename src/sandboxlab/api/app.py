@@ -19,6 +19,7 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from ..core.goals import GoalBlockedError, GoalError, GoalNotFoundError, GoalStore
 from ..core.job_runner import JobRunner
 from ..core.jobs import (
     InvalidTransitionError,
@@ -27,6 +28,8 @@ from ..core.jobs import (
     QuotaExceededError,
 )
 from ..core.models import MAX_TIMEOUT_S, MIN_TIMEOUT_S, NetworkMode
+from ..core.scheduler import ScheduleError, ScheduleNotFoundError, Scheduler
+from ..core.subagents import SubagentError, SubagentNotFoundError, SubagentRegistry
 from ..policy import Action, ApprovalManager, Policy
 
 
@@ -37,6 +40,40 @@ class PolicyEvaluationRequest(BaseModel):
     path: str | None = None
     host: str | None = None
     port: int | None = Field(default=None, ge=1, le=65535)
+
+
+class ScheduleCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=120)
+    prompt: str = Field(min_length=1)
+    rrule: str
+    target: str = "this_session"
+
+
+class GoalCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    objective: str = Field(min_length=1)
+    max_goal_rounds: int = Field(default=24, gt=0)
+
+
+class GoalRoundRequest(BaseModel):
+    condition: str | None = None
+
+
+class GoalBlockRequest(BaseModel):
+    reason: str = Field(min_length=1)
+
+
+class AgentCreateRequest(BaseModel):
+    name: str
+    description: str
+    parent: str = "lead"
+
+
+class AgentMessageRequest(BaseModel):
+    content: str = Field(min_length=1)
 
 
 class ApprovalCreateRequest(PolicyEvaluationRequest):
@@ -110,11 +147,17 @@ def create_app(
     job_runner: JobRunner | None = None,
     policy: Policy | None = None,
     approval_manager: ApprovalManager | None = None,
+    scheduler: Scheduler | None = None,
+    goal_store: GoalStore | None = None,
+    agent_registry: SubagentRegistry | None = None,
 ) -> FastAPI:
     from ..core.config import data_dir
 
     token = get_or_create_token()
     approvals = approval_manager or ApprovalManager(policy)
+    schedule = scheduler or Scheduler(data_dir() / "schedule.db")
+    goals = goal_store or GoalStore(data_dir() / "goals.db")
+    agents = agent_registry or SubagentRegistry(data_dir() / "agents")
     if job_runner is None:
         from ..core.config import data_dir
 
@@ -205,6 +248,185 @@ def create_app(
         if not approvals.consume(request_id, **kwargs):
             raise HTTPException(409, "Pedido inexistente, inválido ou já consumido.")
         return {"id": request_id, "consumed": True}
+
+    app.state.scheduler = schedule
+    app.state.goal_store = goals
+    app.state.agent_registry = agents
+
+    @app.post("/schedule", status_code=201, dependencies=[Depends(auth)])
+    def create_schedule(body: ScheduleCreateRequest) -> dict:
+        try:
+            return schedule.create(**body.model_dump()).to_dict()
+        except ScheduleError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/schedule", dependencies=[Depends(auth)])
+    def list_schedule(active: bool = False) -> list[dict]:
+        return [task.to_dict() for task in schedule.list(active_only=active)]
+
+    @app.post("/schedule/poll", dependencies=[Depends(auth)])
+    def poll_schedule() -> list[dict]:
+        return [occurrence.to_dict() for occurrence in schedule.poll()]
+
+    @app.get("/schedule/{task_id}", dependencies=[Depends(auth)])
+    def get_schedule(task_id: str) -> dict:
+        try:
+            return schedule.get(task_id).to_dict()
+        except ScheduleNotFoundError as exc:
+            raise HTTPException(404, "Tarefa agendada não encontrada.") from exc
+
+    @app.post("/schedule/{task_id}/pause", dependencies=[Depends(auth)])
+    def pause_schedule(task_id: str) -> dict:
+        try:
+            return schedule.pause(task_id).to_dict()
+        except ScheduleNotFoundError as exc:
+            raise HTTPException(404, "Tarefa agendada não encontrada.") from exc
+        except ScheduleError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/schedule/{task_id}/resume", dependencies=[Depends(auth)])
+    def resume_schedule(task_id: str) -> dict:
+        try:
+            return schedule.resume(task_id).to_dict()
+        except ScheduleNotFoundError as exc:
+            raise HTTPException(404, "Tarefa agendada não encontrada.") from exc
+
+    @app.post("/schedule/{task_id}/acknowledge", dependencies=[Depends(auth)])
+    def acknowledge_schedule(task_id: str) -> dict:
+        try:
+            return schedule.acknowledge(task_id).to_dict()
+        except ScheduleNotFoundError as exc:
+            raise HTTPException(404, "Tarefa agendada não encontrada.") from exc
+        except ScheduleError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.delete("/schedule/{task_id}", dependencies=[Depends(auth)])
+    def delete_schedule(task_id: str) -> dict:
+        try:
+            schedule.delete(task_id)
+        except ScheduleNotFoundError as exc:
+            raise HTTPException(404, "Tarefa agendada não encontrada.") from exc
+        return {"deleted": True}
+
+    @app.post("/goals", status_code=201, dependencies=[Depends(auth)])
+    def create_goal(body: GoalCreateRequest) -> dict:
+        try:
+            return goals.create(**body.model_dump()).to_dict()
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/goals/{goal_id}", dependencies=[Depends(auth)])
+    def get_goal(goal_id: str) -> dict:
+        try:
+            return goals.get(goal_id).to_dict()
+        except GoalNotFoundError as exc:
+            raise HTTPException(404, "Goal não encontrado.") from exc
+
+    @app.post("/goals/{goal_id}/pause", dependencies=[Depends(auth)])
+    def pause_goal(goal_id: str) -> dict:
+        try:
+            return goals.pause(goal_id).to_dict()
+        except GoalNotFoundError as exc:
+            raise HTTPException(404, "Goal não encontrado.") from exc
+        except GoalError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/goals/{goal_id}/resume", dependencies=[Depends(auth)])
+    def resume_goal(goal_id: str) -> dict:
+        try:
+            return goals.resume(goal_id).to_dict()
+        except GoalNotFoundError as exc:
+            raise HTTPException(404, "Goal não encontrado.") from exc
+
+    @app.post("/goals/{goal_id}/round", dependencies=[Depends(auth)])
+    def start_goal_round(goal_id: str, body: GoalRoundRequest | None = None) -> dict:
+        try:
+            condition = body.condition if body else None
+            return goals.start_round(goal_id, condition=condition).to_dict()
+        except GoalNotFoundError as exc:
+            raise HTTPException(404, "Goal não encontrado.") from exc
+        except GoalError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/goals/{goal_id}/block", dependencies=[Depends(auth)])
+    def block_goal(goal_id: str, body: GoalBlockRequest) -> dict:
+        try:
+            return goals.block(goal_id, body.reason).to_dict()
+        except GoalNotFoundError as exc:
+            raise HTTPException(404, "Goal não encontrado.") from exc
+        except GoalBlockedError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/goals/{goal_id}/complete", dependencies=[Depends(auth)])
+    def complete_goal(goal_id: str) -> dict:
+        try:
+            return goals.complete(goal_id).to_dict()
+        except GoalNotFoundError as exc:
+            raise HTTPException(404, "Goal não encontrado.") from exc
+        except GoalError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    def agent_projection(row) -> dict:
+        return {
+            "name": row.name,
+            "description": row.description,
+            "parent": row.parent,
+            "status": row.status.value,
+            "created_at": row.created_at,
+            "finished_at": row.finished_at,
+            "cancel_requested": row.cancel_event.is_set(),
+            "result": row.result,
+        }
+
+    @app.get("/agents", dependencies=[Depends(auth)])
+    def list_agents() -> list[dict]:
+        return [agent_projection(row) for row in agents.list()]
+
+    @app.post("/agents", status_code=201, dependencies=[Depends(auth)])
+    def create_agent(body: AgentCreateRequest) -> dict:
+        try:
+            return agent_projection(agents.create(**body.model_dump()))
+        except (SubagentError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/agents/{name:path}/messages", dependencies=[Depends(auth)])
+    def message_agent(name: str, body: AgentMessageRequest) -> dict:
+        try:
+            return {"message_id": agents.send_message(name, body.content)}
+        except SubagentNotFoundError as exc:
+            raise HTTPException(404, "Subagente não encontrado.") from exc
+
+    @app.get("/agents/{name:path}/messages", dependencies=[Depends(auth)])
+    def agent_messages(name: str) -> list[dict]:
+        try:
+            return [
+                {
+                    "id": message.id,
+                    "sender": message.sender,
+                    "recipient": message.recipient,
+                    "content": message.content,
+                    "created_at": message.created_at,
+                    "delivered": message.delivered,
+                }
+                for message in agents.messages(name)
+            ]
+        except SubagentNotFoundError as exc:
+            raise HTTPException(404, "Subagente não encontrado.") from exc
+
+    @app.post("/agents/{name:path}/cancel", dependencies=[Depends(auth)])
+    def cancel_agent(name: str) -> dict:
+        try:
+            return {"cancelled": agents.cancel(name, recursive=True)}
+        except SubagentNotFoundError as exc:
+            raise HTTPException(404, "Subagente não encontrado.") from exc
+
+    @app.get("/agents/{name:path}", dependencies=[Depends(auth)])
+    def get_agent(name: str) -> dict:
+        try:
+            return agent_projection(agents.get(name))
+        except SubagentNotFoundError as exc:
+            raise HTTPException(404, "Subagente não encontrado.") from exc
+
 
     @app.post("/jobs", status_code=202, dependencies=[Depends(auth)])
     def post_job(body: RunAPIRequest) -> dict:

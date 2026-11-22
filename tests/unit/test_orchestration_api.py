@@ -1,0 +1,100 @@
+"""Scheduler, goals and agents through the authenticated REST API."""
+
+from fastapi.testclient import TestClient
+
+from sandboxlab.api import app as api_app
+from sandboxlab.core.goals import GoalStore
+from sandboxlab.core.jobs import JobStore
+from sandboxlab.core.scheduler import Scheduler
+from sandboxlab.core.subagents import SubagentRegistry
+
+
+def _client(tmp_path):
+    api_app.token_path = lambda: tmp_path / "api_token"
+    runner = api_app.JobRunner(JobStore(tmp_path / "jobs.db"))
+    app = api_app.create_app(
+        job_runner=runner,
+        scheduler=Scheduler(tmp_path / "schedule.db"),
+        goal_store=GoalStore(tmp_path / "goals.db"),
+        agent_registry=SubagentRegistry(tmp_path / "agents"),
+    )
+    client = TestClient(app)
+    client.__enter__()
+    return client
+
+
+def _headers(tmp_path):
+    return {"X-API-Token": api_app.token_path().read_text()}
+
+
+def test_schedule_create_poll_and_ack(tmp_path):
+    client = _client(tmp_path)
+    headers = _headers(tmp_path)
+    assert client.get("/schedule").status_code == 401
+    created = client.post(
+        "/schedule",
+        json={
+            "title": "one shot",
+            "prompt": "work",
+            "rrule": "DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY;COUNT=1",
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201
+    task_id = created.json()["id"]
+    due = client.post("/schedule/poll", headers=headers)
+    assert due.status_code == 200
+    assert len(due.json()) == 1
+    assert client.post(f"/schedule/{task_id}/acknowledge", headers=headers).status_code == 200
+    assert client.get(f"/schedule/{task_id}", headers=headers).json()["status"] == "ended"
+    client.close()
+
+
+def test_goals_rounds_block_and_resume(tmp_path):
+    client = _client(tmp_path)
+    headers = _headers(tmp_path)
+    created = client.post("/goals", json={"objective": "task"}, headers=headers)
+    goal_id = created.json()["id"]
+    for _ in range(3):
+        response = client.post(f"/goals/{goal_id}/round", json={"condition": "quota"}, headers=headers)
+        assert response.status_code == 200
+    blocked = client.post(f"/goals/{goal_id}/block", json={"reason": "quota"}, headers=headers)
+    assert blocked.status_code == 200
+    assert blocked.json()["phase"] == "blocked"
+    resumed = client.post(f"/goals/{goal_id}/resume", headers=headers)
+    assert resumed.json()["phase"] == "active"
+    client.close()
+
+
+def test_agents_messages_and_recursive_cancel(tmp_path):
+    client = _client(tmp_path)
+    headers = _headers(tmp_path)
+    created = client.post(
+        "/agents",
+        json={"name": "worker", "description": "worker"},
+        headers=headers,
+    )
+    assert created.status_code == 201
+    assert "cwd" not in created.json()
+    assert client.get("/agents", headers=headers).status_code == 200
+
+    sent = client.post("/agents/worker/messages", json={"content": "start"}, headers=headers)
+    assert sent.status_code == 200
+    messages = client.get("/agents/worker/messages", headers=headers).json()
+    assert messages[0]["content"] == "start"
+    cancelled = client.post("/agents/worker/cancel", headers=headers).json()
+    assert cancelled["cancelled"] == ["worker"]
+    client.close()
+
+
+def test_invalid_schedule_and_missing_goal(tmp_path):
+    client = _client(tmp_path)
+    headers = _headers(tmp_path)
+    response = client.post(
+        "/schedule",
+        json={"title": "bad", "prompt": "work", "rrule": "bad"},
+        headers=headers,
+    )
+    assert response.status_code == 400
+    assert client.get("/goals/missing", headers=headers).status_code == 404
+    client.close()
