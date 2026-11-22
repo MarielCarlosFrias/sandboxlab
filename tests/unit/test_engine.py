@@ -87,8 +87,11 @@ def test_warm_pool_is_injected_only_for_qemu(fake_env, monkeypatch):
             return report
 
     monkeypatch.setattr(qemu_vm, "QemuVmBackend", FakeQemu)
-    monkeypatch.setattr(engine, "select_backend", lambda caps, profile, allow_weak=False: FakeQemu())
+    monkeypatch.setattr(
+        engine, "select_backend", lambda caps, profile, allow_weak=False: FakeQemu()
+    )
     from sandboxlab.vm import warm_pool
+
     monkeypatch.setattr(warm_pool, "get_shared_pool", lambda image, caps, profile: pool)
     engine.run(RunRequest(binary=prog, warm_pool=True))
     assert created == [pool]

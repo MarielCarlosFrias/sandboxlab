@@ -73,7 +73,9 @@ def test_concurrent_managers_allow_only_one_consume(tmp_path):
     manager = PersistentApprovalManager(policy, persistence_path=path)
     request = manager.request(Action.READ, path=tmp_path / "file.txt")
     assert manager.approve(request.id)
-    managers = [PersistentApprovalManager(policy, persistence_path=path) for _ in range(12)]
+    managers = [
+        PersistentApprovalManager(policy, persistence_path=path) for _ in range(12)
+    ]
     results = []
     barrier = threading.Barrier(len(managers))
 
@@ -81,7 +83,9 @@ def test_concurrent_managers_allow_only_one_consume(tmp_path):
         barrier.wait()
         results.append(current.consume(request.id))
 
-    threads = [threading.Thread(target=consume, args=(current,)) for current in managers]
+    threads = [
+        threading.Thread(target=consume, args=(current,)) for current in managers
+    ]
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -96,6 +100,9 @@ def test_tampered_database_fails_closed(tmp_path):
     manager = PersistentApprovalManager(policy, persistence_path=path)
     request = manager.request(Action.READ, path=tmp_path / "file.txt")
     with sqlite3.connect(path) as connection:
-        connection.execute("UPDATE approval_audit SET hash = 'tampered' WHERE request_id = ?", (request.id,))
+        connection.execute(
+            "UPDATE approval_audit SET hash = 'tampered' WHERE request_id = ?",
+            (request.id,),
+        )
     with pytest.raises(ApprovalIntegrityError):
         PersistentApprovalManager(policy, persistence_path=path)

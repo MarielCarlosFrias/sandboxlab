@@ -52,7 +52,9 @@ def test_real_podman_rootless_no_network_or_capabilities():
         check=False,
     )
     if exists.returncode != 0:
-        pytest.skip("imagem local Alpine não está disponível; não há download implícito")
+        pytest.skip(
+            "imagem local Alpine não está disponível; não há download implícito"
+        )
     result = subprocess.run(
         [
             executable,

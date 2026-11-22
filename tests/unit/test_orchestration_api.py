@@ -86,8 +86,14 @@ def test_scheduler_service_run_once_history_and_lifecycle(tmp_path):
     history = client.get("/schedule/deliveries", headers=headers).json()
     assert history[0]["status"] == "succeeded"
     assert client.get("/schedule/deliveries/audit", headers=headers).status_code == 200
-    assert client.post("/schedule/service/start", headers=headers).json()["running"] is True
-    assert client.post("/schedule/service/stop", headers=headers).json()["running"] is False
+    assert (
+        client.post("/schedule/service/start", headers=headers).json()["running"]
+        is True
+    )
+    assert (
+        client.post("/schedule/service/stop", headers=headers).json()["running"]
+        is False
+    )
     client.close()
 
 
@@ -143,7 +149,12 @@ def test_worker_exception_is_returned_as_json(tmp_path):
     registry.create("worker", "failing worker", worker=fail)
     client = _client(tmp_path, agent_registry=registry)
     headers = _headers(tmp_path)
-    assert client.post("/agents/worker/messages", json={"content": "start"}, headers=headers).status_code == 200
+    assert (
+        client.post(
+            "/agents/worker/messages", json={"content": "start"}, headers=headers
+        ).status_code
+        == 200
+    )
     deadline = time.monotonic() + 2
     while time.monotonic() < deadline:
         row = client.get("/agents/worker", headers=headers).json()

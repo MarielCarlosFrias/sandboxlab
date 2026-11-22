@@ -57,7 +57,9 @@ def test_warm_pool_reuses_vm_and_clears_workdir(tmp_path, monkeypatch):
     first = tmp_path / "first.sh"
     second = tmp_path / "second.sh"
     first.write_text("#!/bin/sh\nprintf secret > secret.txt\necho first\n")
-    second.write_text("#!/bin/sh\nif [ -e secret.txt ]; then echo LEAK; else echo CLEAN; fi\necho second\n")
+    second.write_text(
+        "#!/bin/sh\nif [ -e secret.txt ]; then echo LEAK; else echo CLEAN; fi\necho second\n"
+    )
     first.chmod(0o755)
     second.chmod(0o755)
     caps = get_capabilities(refresh=True)
@@ -70,8 +72,20 @@ def test_warm_pool_reuses_vm_and_clears_workdir(tmp_path, monkeypatch):
     backend = qemu.QemuVmBackend(warm_pool=pool)
     try:
         pool.start()
-        one = _execute(backend, caps, _profile(), RunRequest(binary=first, timeout_s=60), "warmReuse1")
-        two = _execute(backend, caps, _profile(), RunRequest(binary=second, timeout_s=60), "warmReuse2")
+        one = _execute(
+            backend,
+            caps,
+            _profile(),
+            RunRequest(binary=first, timeout_s=60),
+            "warmReuse1",
+        )
+        two = _execute(
+            backend,
+            caps,
+            _profile(),
+            RunRequest(binary=second, timeout_s=60),
+            "warmReuse2",
+        )
         assert one.result.exit_code == two.result.exit_code == 0
         assert one.vm["boot_ms"] == two.vm["boot_ms"] == 0
         assert one.vm["pool_boot_ms"] == two.vm["pool_boot_ms"]
@@ -89,7 +103,9 @@ def test_warm_pool_dynamic_python_and_bundle(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "runs_dir", lambda: runs)
     monkeypatch.setattr(runlog, "runs_dir", lambda: runs)
     script = tmp_path / "dynamic.py"
-    script.write_text("from pathlib import Path\nprint('dynamic-python-ok')\nPath('dynamic-result.txt').write_text('ok')\n")
+    script.write_text(
+        "from pathlib import Path\nprint('dynamic-python-ok')\nPath('dynamic-result.txt').write_text('ok')\n"
+    )
     bundle = tmp_path / "app"
     (bundle / "bin").mkdir(parents=True)
     (bundle / "data").mkdir()
@@ -103,11 +119,22 @@ def test_warm_pool_dynamic_python_and_bundle(tmp_path, monkeypatch):
     (bundle / "bin" / "helper.py").write_text("message = 'bundle-import-ok'\n")
     (bundle / "data" / "message.txt").write_text("bundle-data-ok\n")
     caps = get_capabilities(refresh=True)
-    pool = QemuWarmPool(qemu.image_dir(caps), caps, _profile(), config=WarmPoolConfig(size=1, max_uses=4))
+    pool = QemuWarmPool(
+        qemu.image_dir(caps),
+        caps,
+        _profile(),
+        config=WarmPoolConfig(size=1, max_uses=4),
+    )
     backend = qemu.QemuVmBackend(warm_pool=pool)
     try:
         pool.start()
-        dynamic = _execute(backend, caps, _profile(), RunRequest(binary=script, timeout_s=60), "warmDynamic1")
+        dynamic = _execute(
+            backend,
+            caps,
+            _profile(),
+            RunRequest(binary=script, timeout_s=60),
+            "warmDynamic1",
+        )
         bundled = _execute(
             backend,
             caps,
@@ -132,7 +159,12 @@ def test_warm_pool_cancel_destroys_and_replaces_vm(tmp_path, monkeypatch):
     program.write_text("#!/bin/sh\necho started\nsleep 20\n")
     program.chmod(0o755)
     caps = get_capabilities(refresh=True)
-    pool = QemuWarmPool(qemu.image_dir(caps), caps, _profile(), config=WarmPoolConfig(size=1, max_uses=4))
+    pool = QemuWarmPool(
+        qemu.image_dir(caps),
+        caps,
+        _profile(),
+        config=WarmPoolConfig(size=1, max_uses=4),
+    )
     backend = qemu.QemuVmBackend(warm_pool=pool)
     try:
         pool.start()

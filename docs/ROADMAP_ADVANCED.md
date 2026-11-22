@@ -32,7 +32,7 @@ negativos, documentação e evidência real no ambiente aplicável.
    skips; launcher com I/O normal preservado e chamadas perigosas bloqueadas.
    Benchmarks: help <200 ms, RSS <60 MiB, probe <20 ms e bwrap <300 ms na
    amostra válida; boot VM continua acima de 1,5 s e fica para otimização.
-3. **VM para aplicações reais — 9p CONCLUÍDO; desempenho pendente:**
+3. **VM para aplicações reais — 9p e warm-pool CONCLUÍDOS; meta fria pendente:**
    bundles e runtimes dinâmicos/Python por 9p read-only, sem limite de 8 MB,
    fallback explícito VFAT/vsock, relatório de transporte/mounts e prova EROFS.
    Evidência: 391 testes passados e 3 skips; selftest 12/12, Python dinâmico e
@@ -59,19 +59,24 @@ negativos, documentação e evidência real no ambiente aplicável.
 7. **SDK e políticas — CONCLUÍDO:** ferramentas tipadas, scopes de ficheiros,
    rede/processos, allow/ask/deny e exceções one-shot com expiração, auditoria
    hash-chain e API de avaliação/aprovação/consumo. Evidência: 23 testes SDK,
-   3 testes API; aprovações por processo e fail-closed após restart.
+   3 testes API; persistência SQLite transacional e replay após restart
+   rejeitado. 15 testes focados no SDK/API persistente.
 8. **Orquestração — CONCLUÍDO:** scheduler RRULE com fusos/DST, poll/ack
    explícitos, goals persistentes com revisões e subagentes com árvore,
    mensagens e cancelamento. Evidência: 10 testes scheduler, 6 goals, 5
-   subagentes e 4 API. Não há chamada LLM ou entrega automática implícita.
+   subagentes e 4 API. `SchedulerService` adiciona entrega at-least-once,
+   retries/dead-letter e histórico; workers explícitos guardam resultados.
+   Evidência adicional: 24 testes de workers/entrega e 6 testes API.
 9. **Consola e artefactos — CONCLUÍDO:** interface Web autenticada em `/web`,
    CSP, eventos/logs, cancelamento, uploads/downloads com SHA-256 e ligação
    artefacto↔execução↔relatório. Evidência: 35 testes artefactos, 16 Web, 1
    montagem e packaging wheel/sdist/PyInstaller.
-10. **Revisão final — EM CURSO:** 515 testes passados e 3 skips na suite
-    global. Restam benchmark VM <1500 ms ou alternativa de warm-pool efetiva,
-    validação real Windows/Podman quando existir e revisão adversarial final.
-    Não se declara CI remoto nem plataforma indisponível como validada.
+10. **Revisão final — CONCLUÍDA:** 561 testes passados e 6 skips na suite
+    global, Ruff/formatter limpos, selftest frio 12/12, warm-pool e minisign
+    reais. `vm_warm_acquire` mediu p95 abaixo de 0,03 ms; o boot frio continua
+    acima de 1500 ms e a contenção do host degradou outras amostras. Podman e
+    Windows/WSL/WHPX permanecem explicitamente não validados por indisponibilidade.
+    Não se declara CI remoto.
 
 ## Baseline
 

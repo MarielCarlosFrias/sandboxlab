@@ -150,9 +150,15 @@ def pytest_collection_modifyitems(config, items):
     windows_available = sys.platform.startswith("win")
     for item in items:
         if "needs_podman" in item.keywords and not podman_available:
-            item.add_marker(pytest.mark.skip(reason="Podman não instalado nesta máquina"))
+            item.add_marker(
+                pytest.mark.skip(reason="Podman não instalado nesta máquina")
+            )
         if "needs_windows" in item.keywords and not windows_available:
-            item.add_marker(pytest.mark.skip(reason="Windows/WSL/WHPX não está disponível nesta máquina"))
+            item.add_marker(
+                pytest.mark.skip(
+                    reason="Windows/WSL/WHPX não está disponível nesta máquina"
+                )
+            )
         if "needs_bwrap" in item.keywords and not bwrap_ok:
             item.add_marker(
                 pytest.mark.skip(

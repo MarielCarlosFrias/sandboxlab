@@ -90,12 +90,32 @@ def test_api_approval_persists_across_app_restart(tmp_path):
 
     with make_client() as client:
         headers = _auth(tmp_path)
-        assert client.get(f"/policy/approvals/{request_id}", headers=headers).json()["status"] == "pending"
-        assert client.post(f"/policy/approvals/{request_id}/approve", headers=headers).status_code == 200
-        assert client.post(f"/policy/approvals/{request_id}/consume", headers=headers).status_code == 200
+        assert (
+            client.get(f"/policy/approvals/{request_id}", headers=headers).json()[
+                "status"
+            ]
+            == "pending"
+        )
+        assert (
+            client.post(
+                f"/policy/approvals/{request_id}/approve", headers=headers
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                f"/policy/approvals/{request_id}/consume", headers=headers
+            ).status_code
+            == 200
+        )
 
     with make_client() as client:
-        assert client.post(f"/policy/approvals/{request_id}/consume", headers=_auth(tmp_path)).status_code == 409
+        assert (
+            client.post(
+                f"/policy/approvals/{request_id}/consume", headers=_auth(tmp_path)
+            ).status_code
+            == 409
+        )
 
 
 def test_expired_approval_cannot_be_consumed(tmp_path):

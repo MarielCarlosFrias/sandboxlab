@@ -515,7 +515,6 @@ def benchmark_bwrap_overhead(
     return result
 
 
-
 def benchmark_vm_warm_acquire(
     *,
     samples: int = DEFAULT_SAMPLES,
@@ -555,6 +554,7 @@ def benchmark_vm_warm_acquire(
     )
     pool.start()
     try:
+
         def measure() -> float:
             started = time.perf_counter()
             lease = pool.acquire()
@@ -573,6 +573,7 @@ def benchmark_vm_warm_acquire(
         return result
     finally:
         pool.close()
+
 
 def _run_vm_selftest(capabilities: Any) -> Any:
     from ..backends.qemu_vm import QemuVmBackend
@@ -770,11 +771,11 @@ def run_benchmarks(
                 )
             else:
                 benchmarks["vm_warm_acquire"] = _capture(
-                "vm_warm_acquire",
-                "ms",
-                VM_BOOT_TARGET_MS,
-                lambda: benchmark_vm_warm_acquire(samples=samples, warmup=warmup),
-            )
+                    "vm_warm_acquire",
+                    "ms",
+                    VM_BOOT_TARGET_MS,
+                    lambda: benchmark_vm_warm_acquire(samples=samples, warmup=warmup),
+                )
     verdicts = [
         item["pass"] for item in benchmarks.values() if item["pass"] is not None
     ]

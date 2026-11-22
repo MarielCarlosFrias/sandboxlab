@@ -402,8 +402,10 @@ def test_warm_pool_is_only_run_when_requested(monkeypatch) -> None:
     monkeypatch.setattr(
         benchmark,
         "benchmark_vm_warm_acquire",
-        lambda **kwargs: seen.append(kwargs)
-        or benchmark._result("vm_warm_acquire", "ms", [0.1], 1500.0),
+        lambda **kwargs: (
+            seen.append(kwargs)
+            or benchmark._result("vm_warm_acquire", "ms", [0.1], 1500.0)
+        ),
     )
     report = benchmark.run_benchmarks(samples=1, warmup=0, include_warm_pool=True)
     assert report["configuration"]["include_warm_pool"] is True

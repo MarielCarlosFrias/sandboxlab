@@ -28,9 +28,10 @@ linha durável para recuperação; não é apresentado como cancelamento real.
 As regras são fail-closed: desconhecido é `deny`, `deny > ask > allow`, e
 caminhos são canonicalizados com proteção contra `..`, escapes e symlinks.
 A aprovação não altera a política nem permite uma ação `deny`. Tokens têm
-expiração, scope vinculado, consumo atómico e auditoria hash-chain. O manager
-da API é por processo; após restart, pedidos antigos não são aceites
-implicitamente.
+expiração, scope vinculado, consumo atómico e auditoria hash-chain. A API usa
+`PersistentApprovalManager` com SQLite WAL e `BEGIN IMMEDIATE`; pedidos,
+aprovações e consumos sobrevivem a restart e não podem ser repetidos. O SDK
+continua a permitir memória explícita para testes.
 
 ## Scheduler
 
@@ -44,7 +45,11 @@ implicitamente.
 O motor aceita DTSTART UTC ou TZID IANA e RRULE com intervalos, COUNT/UNTIL,
 BYHOUR/BYMINUTE/BYSECOND/BYDAY/BYMONTHDAY/BYWEEKNO/BYYEARDAY/BYSETPOS. Hora
 local é preservada, horas inexistentes são ignoradas e a primeira ocorrência de
-uma hora repetida é usada. Não há worker de entrega automática nesta etapa.
+uma hora repetida é usada. `SchedulerService` adiciona `run_once` e uma thread
+opt-in com handlers explícitos, retries/backoff, idempotency key e dead-letter.
+A entrega é at-least-once; não se promete exactly-once após crash. Os endpoints
+`/schedule/service`, `start`, `stop`, `run-once` e `/schedule/deliveries`
+expoem o serviço sem o iniciar automaticamente.
 
 ## Goals e subagentes
 
@@ -53,8 +58,9 @@ uma hora repetida é usada. Não há worker de entrega automática nesta etapa.
   com a mesma razão concreta.
 - Subagentes: `GET/POST /agents`, mensagens, consulta e cancelamento
   recursivo. A árvore valida nomes, cria diretórios de trabalho isolados e
-  fornece eventos de cancelamento. Não chama um LLM nem executa ferramentas por
-  si própria; isso é responsabilidade de um worker explícito.
+  fornece eventos de cancelamento. Workers explícitos recebem o objeto
+  `Subagent`, guardam resultado/erro e terminam a ronda; política opcional
+  controla DELEGATE/EXECUTE. Não há chamada LLM ou ferramenta implícita.
 
 ## Consola e artefactos
 
@@ -66,7 +72,7 @@ host.
 
 ## Limites verificados nesta máquina
 
-- Suite global: **515 testes passados e 3 skips** após as integrações.
+- Suite global: **561 testes passados e 6 skips** após as integrações.
 - Kernel minimalista: selftest 12/12, Python/bundle reais, memória de pico
   observada cerca de 80 MB.
 - Benchmark VM: `p95=1836,8 ms`; a meta de 1500 ms continua pendente.
@@ -77,4 +83,6 @@ host.
   Assinatura/verificação real e rejeição de adulteração passaram. O executável
   pode ser escolhido com `SANDBOXLAB_MINISIGN`.
 - Warm-pool real opt-in: `vm_warm_acquire.p95=0,025 ms`, `pool_boot_ms=1782`;
-  o benchmark frio continua separado e acima de 1500 ms.
+  repetições também ficaram abaixo de 0,03 ms. O benchmark frio continua
+  separado e acima de 1500 ms; outras métricas foram degradadas por contenção
+  do host, não apresentadas como metas frias cumpridas.

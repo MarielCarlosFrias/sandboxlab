@@ -293,9 +293,7 @@ _SHARED_POOLS: dict[tuple[str, str, str], QemuWarmPool] = {}
 _SHARED_LOCK = threading.Lock()
 
 
-def get_shared_pool(
-    image: Path, caps: Capabilities, profile: Profile
-) -> QemuWarmPool:
+def get_shared_pool(image: Path, caps: Capabilities, profile: Profile) -> QemuWarmPool:
     """Return a process-local pool; CLI processes close it through atexit."""
     key = (
         str(image.resolve()),
@@ -320,7 +318,6 @@ def close_shared_pools() -> None:
 
 def _close_at_exit() -> None:
     close_shared_pools()
-
 
 
 atexit.register(_close_at_exit)
