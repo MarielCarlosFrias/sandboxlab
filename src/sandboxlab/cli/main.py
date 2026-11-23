@@ -38,6 +38,14 @@ def _fail(exc) -> None:
     raise typer.Exit(code=exc.exit_code)
 
 
+from .agents import agents_app as _agents_app
+from .onboarding import doctor as _doctor, guide as _guide
+
+app.command("doctor")(_doctor)
+app.command("guide")(_guide)
+app.add_typer(_agents_app, name="agents")
+
+
 @app.command()
 def run(
     binary: str = typer.Argument(..., help="Programa a executar no sandbox."),
