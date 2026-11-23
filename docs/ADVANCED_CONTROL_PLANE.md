@@ -88,8 +88,11 @@ expoem o serviço sem o iniciar automaticamente.
 
 ## Consola e artefactos
 
-`/web` serve HTML/JS/CSS locais. Jobs, eventos, cancelamento e artefactos
-exigem o mesmo token. A consola aplica CSP, `X-Content-Type-Options`,
+`/web` serve HTML/JS/CSS locais com separadores Executar, Jobs, Políticas,
+Scheduler, Agentes e Sistema. Jobs, eventos, cancelamento, políticas,
+scheduler, subagentes, selftest, benchmarks e artefactos exigem o mesmo token.
+`/system/doctor`, `/system/selftest`, `/system/benchmark` e `/policy/audit`
+suportam essas áreas. A consola aplica CSP, `X-Content-Type-Options`,
 `Referrer-Policy` e insere output como texto, nunca HTML executável. Uploads
 são streaming com limites; downloads verificam SHA-256 e não expõem caminhos do
 host.

@@ -13,7 +13,7 @@
     <div>
       <p class="eyebrow">AMBIENTE LOCAL</p>
       <h1>SandboxLab</h1>
-      <p class="subtitle">Execuções isoladas, eventos e artefactos verificados.</p>
+      <p class="subtitle">Execução, políticas, scheduler, subagentes e evidências numa consola.</p>
     </div>
     <p id="connection-state" class="connection" role="status">Autenticação necessária</p>
   </header>
@@ -21,7 +21,7 @@
   <main>
     <section id="auth-panel" class="panel auth-panel" aria-labelledby="auth-title">
       <h2 id="auth-title">Abrir consola</h2>
-      <p>Introduz o mesmo token usado pela API local. Ele não é colocado nos URLs.</p>
+      <p>Introduz o token da API local. Não é colocado nos URLs nem registado no servidor.</p>
       <form id="auth-form">
         <label for="token">Token da API</label>
         <div class="inline-form">
@@ -32,95 +32,201 @@
     </section>
 
     <div id="console" hidden>
-      <div class="toolbar">
-        <div>
-          <p class="eyebrow">VISÃO GERAL</p>
-          <h2>Jobs</h2>
-        </div>
-        <div class="toolbar-actions">
-          <label for="status-filter">Estado</label>
-          <select id="status-filter">
-            <option value="">Todos</option>
-            <option value="queued">queued</option>
-            <option value="running">running</option>
-            <option value="succeeded">succeeded</option>
-            <option value="failed">failed</option>
-            <option value="cancelled">cancelled</option>
-          </select>
-          <button id="refresh" type="button">Atualizar</button>
-          <button id="logout" type="button" class="secondary">Sair</button>
-        </div>
-      </div>
+      <nav class="tabs" role="tablist" aria-label="Áreas da consola">
+        <button id="tab-run-button" class="tab active" data-tab="run" role="tab" aria-controls="tab-run" aria-selected="true">Executar</button>
+        <button id="tab-jobs-button" class="tab" data-tab="jobs" role="tab" aria-controls="tab-jobs" aria-selected="false">Jobs</button>
+        <button id="tab-policies-button" class="tab" data-tab="policies" role="tab" aria-controls="tab-policies" aria-selected="false">Políticas</button>
+        <button id="tab-schedule-button" class="tab" data-tab="schedule" role="tab" aria-controls="tab-schedule" aria-selected="false">Scheduler</button>
+        <button id="tab-agents-button" class="tab" data-tab="agents" role="tab" aria-controls="tab-agents" aria-selected="false">Agentes</button>
+        <button id="tab-system-button" class="tab" data-tab="system" role="tab" aria-controls="tab-system" aria-selected="false">Sistema</button>
+      </nav>
 
-      <p id="message" class="message" role="alert" aria-live="polite"></p>
-
-      <div class="workspace">
-        <section class="panel jobs-panel" aria-labelledby="jobs-title">
-          <div class="section-heading">
-            <h3 id="jobs-title">Fila e histórico</h3>
-            <span id="job-count" class="count">0</span>
-          </div>
-          <ul id="job-list" class="job-list"></ul>
-          <p id="jobs-empty" class="empty">Nenhum job neste filtro.</p>
-        </section>
-
-        <section id="detail-panel" class="panel detail-panel" aria-labelledby="detail-title" hidden>
-          <div class="section-heading">
-            <div>
-              <p class="eyebrow">DETALHE</p>
-              <h3 id="detail-title">Job</h3>
+      <section id="tab-run" class="tab-panel" role="tabpanel" aria-labelledby="tab-run-button">
+        <div class="panel">
+          <p class="eyebrow">EXECUÇÃO ISOLADA</p>
+          <h2>Submeter programa</h2>
+          <form id="run-form">
+            <div class="form-grid">
+              <label for="run-binary">Programa ou bundle</label>
+              <input id="run-binary" name="binary" required placeholder="./ola.sh">
+              <label for="run-profile">Perfil</label>
+              <select id="run-profile" name="profile">
+                <option value="strict">strict</option>
+                <option value="paranoico">paranoico</option>
+                <option value="vm-paranoico">vm-paranoico</option>
+              </select>
             </div>
-            <span id="detail-status" class="status"></span>
-          </div>
-          <dl class="metadata">
-            <div><dt>Perfil</dt><dd id="detail-profile"></dd></div>
-            <div><dt>Criado</dt><dd id="detail-created"></dd></div>
-            <div><dt>Início</dt><dd id="detail-started"></dd></div>
-            <div><dt>Fim</dt><dd id="detail-finished"></dd></div>
-          </dl>
-          <button id="cancel-job" type="button" class="danger">Cancelar job</button>
+            <label class="check"><input id="run-warm-pool" type="checkbox"> Usar warm-pool quando o perfil for VM</label>
+            <button type="submit">Submeter job</button>
+          </form>
+          <pre id="run-output" class="output" aria-live="polite"></pre>
+        </div>
+      </section>
 
-          <details open>
-            <summary>Relatório</summary>
-            <pre id="report-summary" class="json-view"></pre>
-          </details>
-
-          <details open>
-            <summary>Logs <span class="untrusted">não fidedignos</span></summary>
-            <h4>stdout</h4>
-            <pre id="stdout" class="log-view"></pre>
-            <h4>stderr</h4>
-            <pre id="stderr" class="log-view"></pre>
-          </details>
-
-          <details open>
-            <summary>Eventos e auditoria</summary>
-            <ol id="event-list" class="event-list"></ol>
-          </details>
-
-          <section aria-labelledby="artifacts-title">
-            <div class="section-heading">
-              <h4 id="artifacts-title">Artefactos</h4>
-              <span id="artifact-count" class="count">0</span>
+      <section id="tab-jobs" class="tab-panel" role="tabpanel" aria-labelledby="tab-jobs-button" hidden>
+        <div class="workspace">
+          <section class="panel" aria-labelledby="jobs-title">
+            <div class="toolbar">
+              <div><p class="eyebrow">FILA DURÁVEL</p><h2 id="jobs-title">Jobs</h2></div>
+              <div class="toolbar-actions">
+                <label for="status-filter">Estado</label>
+                <select id="status-filter">
+                  <option value="">Todos</option>
+                  <option value="queued">queued</option>
+                  <option value="running">running</option>
+                  <option value="succeeded">succeeded</option>
+                  <option value="failed">failed</option>
+                  <option value="cancelled">cancelled</option>
+                </select>
+                <button id="refresh" type="button">Atualizar</button>
+              </div>
             </div>
-            <p class="hint">SHA256 verificado antes de cada download.</p>
-            <ul id="artifact-list" class="artifact-list"></ul>
-            <p id="artifacts-empty" class="empty">Sem artefactos ligados a este relatório.</p>
-            <form id="upload-form" class="upload-form">
-              <label for="artifact-file">Adicionar artefacto</label>
-              <input id="artifact-file" type="file" required>
-              <button type="submit" class="secondary">Carregar</button>
-            </form>
+            <ul id="job-list" class="job-list"></ul>
+            <p id="empty-jobs" class="empty" hidden>Nenhum job neste filtro.</p>
           </section>
-        </section>
+          <section id="detail-panel" class="panel detail-panel" aria-labelledby="job-title" hidden>
+            <div class="toolbar">
+              <h2 id="job-title">Detalhe do job</h2>
+              <button id="cancel-job" class="danger" type="button">Cancelar job</button>
+            </div>
+            <h3>stdout</h3><pre id="stdout" class="output"></pre>
+            <h3>stderr</h3><pre id="stderr" class="output"></pre>
+            <h3>Artefactos</h3>
+            <form id="artifact-form" class="inline-form">
+              <label for="artifact-name">Nome</label>
+              <input id="artifact-name" required placeholder="resultado.txt">
+              <button id="upload-artifact" type="submit">Carregar</button>
+            </form>
+            <ul id="artifact-list"></ul>
+          </section>
+        </div>
+      </section>
 
-        <aside id="no-selection" class="panel placeholder">
-          <h3>Seleciona um job</h3>
-          <p>Consulta o relatório, acompanha logs e eventos ou descarrega artefactos.</p>
-        </aside>
-      </div>
+      <section id="tab-policies" class="tab-panel" role="tabpanel" aria-labelledby="tab-policies-button" hidden>
+        <div class="workspace two-columns">
+          <section class="panel">
+            <p class="eyebrow">ALLOW / ASK / DENY</p><h2>Política e aprovação</h2>
+            <form id="policy-form">
+              <div class="form-grid">
+                <label for="policy-action">Ação</label>
+                <select id="policy-action"><option>read</option><option>write</option><option>run</option><option>execute</option><option>network</option></select>
+                <label for="policy-path">Caminho (opcional)</label>
+                <input id="policy-path" placeholder="/tmp/ficheiro">
+                <label for="policy-host">Host (opcional)</label>
+                <input id="policy-host" placeholder="127.0.0.1">
+                <label for="policy-port">Porta (opcional)</label>
+                <input id="policy-port" type="number" min="1" max="65535" placeholder="443">
+              </div>
+              <label for="policy-source">Política JSON (opcional)</label>
+              <textarea id="policy-source" rows="4" placeholder='{"default_decision":"ask","rules":[]}'></textarea>
+              <div class="button-row">
+                <button type="submit">Avaliar</button>
+                <button id="policy-request" type="button">Criar pedido</button>
+              </div>
+            </form>
+            <label for="policy-id">ID da aprovação</label>
+            <input id="policy-id" placeholder="ID devolvido pelo pedido">
+            <div class="button-row">
+              <button id="policy-approve" type="button">Aprovar</button>
+              <button id="policy-consume" type="button">Consumir uma vez</button>
+              <button id="policy-show" type="button">Consultar</button>
+            </div>
+            <pre id="policy-output" class="output" aria-live="polite"></pre>
+          </section>
+          <section class="panel">
+            <p class="eyebrow">AUDITORIA</p><h2>Cadeia de decisões</h2>
+            <button id="policy-audit-button" type="button">Atualizar auditoria</button>
+            <ul id="policy-audit-list" class="compact-list"></ul>
+          </section>
+        </div>
+      </section>
+
+      <section id="tab-schedule" class="tab-panel" role="tabpanel" aria-labelledby="tab-schedule-button" hidden>
+        <div class="workspace two-columns">
+          <section class="panel">
+            <p class="eyebrow">RRULE PERSISTENTE</p><h2>Nova tarefa</h2>
+            <form id="schedule-form">
+              <div class="form-grid">
+                <label for="schedule-title">Título</label>
+                <input id="schedule-title" required>
+                <label for="schedule-target">Destino</label>
+                <select id="schedule-target"><option>this_session</option><option>new_once</option><option>new</option></select>
+              </div>
+              <label for="schedule-prompt">Prompt</label>
+              <textarea id="schedule-prompt" rows="3" required></textarea>
+              <label for="schedule-rrule">DTSTART + RRULE</label>
+              <textarea id="schedule-rrule" rows="4" required>DTSTART:20260101T090000Z
+RRULE:FREQ=DAILY;COUNT=1</textarea>
+              <button type="submit">Criar tarefa</button>
+            </form>
+            <label for="schedule-agent">Destinatário para entrega</label>
+            <input id="schedule-agent" placeholder="worker">
+            <div class="button-row">
+              <button id="schedule-run-once" type="button">Entregar uma vez</button>
+              <button id="schedule-refresh" type="button">Atualizar tarefas</button>
+            </div>
+            <pre id="schedule-output" class="output" aria-live="polite"></pre>
+          </section>
+          <section class="panel">
+            <p class="eyebrow">TAREFAS E ENTREGAS</p><h2>Agenda</h2>
+            <ul id="schedule-list" class="compact-list"></ul>
+            <h3>Entregas</h3>
+            <ul id="delivery-list" class="compact-list"></ul>
+          </section>
+        </div>
+      </section>
+
+      <section id="tab-agents" class="tab-panel" role="tabpanel" aria-labelledby="tab-agents-button" hidden>
+        <div class="workspace two-columns">
+          <section class="panel">
+            <p class="eyebrow">SUBAGENTES</p><h2>Criar agente</h2>
+            <form id="agent-form">
+              <div class="form-grid">
+                <label for="agent-name">Nome</label>
+                <input id="agent-name" required pattern="[a-z][a-z0-9-]{0,31}">
+                <label for="agent-description">Descrição</label>
+                <input id="agent-description" value="Subagente local">
+              </div>
+              <label class="check"><input id="agent-llm" type="checkbox"> Registar worker LLM explícito</label>
+              <label for="agent-system-prompt">System prompt (opcional)</label>
+              <textarea id="agent-system-prompt" rows="3"></textarea>
+              <label for="agent-approval-id">Aprovação LLM (opcional)</label>
+              <input id="agent-approval-id" placeholder="approval-id">
+              <button type="submit">Criar agente</button>
+            </form>
+            <label for="agent-message-name">Agente</label>
+            <input id="agent-message-name" placeholder="worker">
+            <label for="agent-message">Mensagem</label>
+            <textarea id="agent-message" rows="3"></textarea>
+            <button id="agent-send" type="button">Enviar mensagem</button>
+            <pre id="agent-output" class="output" aria-live="polite"></pre>
+          </section>
+          <section class="panel">
+            <div class="toolbar"><p class="eyebrow">REGISTO PERSISTENTE</p><button id="agent-refresh" type="button">Atualizar</button></div>
+            <ul id="agent-list" class="compact-list"></ul>
+          </section>
+        </div>
+      </section>
+
+      <section id="tab-system" class="tab-panel" role="tabpanel" aria-labelledby="tab-system-button" hidden>
+        <div class="workspace two-columns">
+          <section class="panel">
+            <p class="eyebrow">CAPACIDADES REAIS</p><h2>Diagnóstico</h2>
+            <button id="system-doctor-button" type="button">Atualizar diagnóstico</button>
+            <pre id="system-doctor-output" class="output"></pre>
+          </section>
+          <section class="panel">
+            <p class="eyebrow">EVIDÊNCIA</p><h2>Selftest e benchmark</h2>
+            <div class="button-row">
+              <button id="system-selftest" type="button">Executar selftest</button>
+              <button id="system-benchmark" type="button">Medir VM fria e quente</button>
+            </div>
+            <pre id="system-selftest-output" class="output" aria-live="polite"></pre>
+            <pre id="system-benchmark-output" class="output" aria-live="polite"></pre>
+          </section>
+        </div>
+      </section>
     </div>
   </main>
-  <footer>Dados não fidedignos são apresentados apenas como texto.</footer>
 </body>
 </html>

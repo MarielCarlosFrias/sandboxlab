@@ -13,6 +13,12 @@ def test_web_mount_serves_shell_and_requires_token_for_data(tmp_path):
         assert "text/html" in response.headers["content-type"]
         assert "content-security-policy" in response.headers
         assert "X-Content-Type-Options" in response.headers
+        assert 'data-tab="policies"' in response.text
+        assert 'data-tab="schedule"' in response.text
+        assert 'data-tab="agents"' in response.text
+        assert 'data-tab="system"' in response.text
+        assert 'id="system-selftest"' in response.text
+        assert 'id="agent-llm"' in response.text
         assert client.get("/web/jobs").status_code == 401
 
         token = api_app.token_path().read_text()

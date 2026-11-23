@@ -43,6 +43,7 @@ class PolicyEvaluationRequest(BaseModel):
     path: str | None = None
     host: str | None = None
     port: int | None = Field(default=None, ge=1, le=65535)
+    policy: dict | None = None
 
 
 class ScheduleCreateRequest(BaseModel):
@@ -80,6 +81,13 @@ class AgentCreateRequest(BaseModel):
 
 class AgentMessageRequest(BaseModel):
     content: str = Field(min_length=1)
+    approval_id: str | None = None
+
+
+class ScheduleRunOnceRequest(BaseModel):
+    agent: str | None = None
+    llm: bool = False
+    system_prompt: str | None = None
     approval_id: str | None = None
 
 
@@ -213,7 +221,8 @@ def create_app(
 
     @app.post("/policy/evaluate", dependencies=[Depends(auth)])
     def evaluate_policy(body: PolicyEvaluationRequest) -> dict:
-        decision = approvals.policy.evaluate(
+        policy = Policy.from_dict(body.policy) if body.policy is not None else approvals.policy
+        decision = policy.evaluate(
             body.action, path=body.path, host=body.host, port=body.port
         )
         return {"decision": decision.value}
@@ -222,6 +231,11 @@ def create_app(
     def request_approval(body: ApprovalCreateRequest) -> dict:
         from ..policy import ApprovalDeniedError
 
+        if body.policy is not None:
+            raise HTTPException(
+                400,
+                "A política do servidor é fixa; configura-a antes de criar pedidos.",
+            )
         try:
             request = approvals.request(
                 body.action,
@@ -323,7 +337,24 @@ def create_app(
         return delivery_service_status()
 
     @app.post("/schedule/service/run-once", dependencies=[Depends(auth)])
-    def run_delivery_once() -> list[dict]:
+    def run_delivery_once(body: ScheduleRunOnceRequest | None = None) -> list[dict]:
+        from ..core.llm_worker import LLMWorker
+        from ..core.scheduler_service import SubagentRegistryAdapter
+
+        if body is not None and body.agent:
+            worker_factory = None
+            if body.llm:
+                worker_factory = lambda: LLMWorker().as_worker(
+                    system_prompt=body.system_prompt,
+                    approval_id=body.approval_id,
+                )
+            adapter = SubagentRegistryAdapter(
+                agents, agent=body.agent, worker_factory=worker_factory
+            )
+            delivery_service.register_handler("this_session", adapter)
+            if body.llm:
+                delivery_service.register_handler("new_once", adapter)
+                delivery_service.register_handler("new", adapter)
         return [delivery_record(record) for record in delivery_service.run_once()]
 
     @app.get("/schedule/deliveries", dependencies=[Depends(auth)])

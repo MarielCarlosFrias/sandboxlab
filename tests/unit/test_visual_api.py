@@ -68,6 +68,50 @@ def test_system_benchmark_is_explicit_and_injectable(tmp_path, monkeypatch):
     client.close()
 
 
+def test_policy_json_evaluation_and_explicit_run_once(tmp_path):
+    policy = Policy(rules=(PolicyRule(Action.READ, Decision.ASK, path=str(tmp_path)),))
+    client = _client(tmp_path, policy)
+    headers = _headers(tmp_path)
+    evaluated = client.post(
+        "/policy/evaluate",
+        json={
+            "action": "read",
+            "path": str(tmp_path / "file.txt"),
+            "policy": {"default_decision": "deny", "rules": []},
+        },
+        headers=headers,
+    )
+    assert evaluated.status_code == 200
+    assert evaluated.json()["decision"] == "deny"
+
+    assert client.post(
+        "/agents",
+        json={"name": "worker", "description": "worker"},
+        headers=headers,
+    ).status_code == 201
+    task = client.post(
+        "/schedule",
+        json={
+            "title": "visual",
+            "prompt": "deliver visually",
+            "rrule": "DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY;COUNT=1",
+            "target": "this_session",
+        },
+        headers=headers,
+    )
+    assert task.status_code == 201
+    delivered = client.post(
+        "/schedule/service/run-once",
+        json={"agent": "worker"},
+        headers=headers,
+    )
+    assert delivered.status_code == 200
+    assert delivered.json()[0]["status"] == "succeeded"
+    messages = client.app.state.agent_registry.messages("worker")
+    assert messages[0].content == "deliver visually"
+    client.close()
+
+
 def test_policy_audit_and_llm_worker_creation(tmp_path, monkeypatch):
     policy = Policy(rules=(PolicyRule(Action.READ, Decision.ASK, path=str(tmp_path)),))
     client = _client(tmp_path, policy)

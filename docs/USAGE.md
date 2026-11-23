@@ -152,8 +152,18 @@ servidor HTTP local.
 sandboxlab api --port 8765
 ```
 
-Abrir `http://127.0.0.1:8765/web`. A shell é local, mas os dados exigem o
-mesmo token da API, guardado em `<data_dir>/api_token`:
+Abrir `http://127.0.0.1:8765/web`. A consola visual tem seis separadores:
+
+- **Executar**: submeter programa/bundle e ativar warm-pool.
+- **Jobs**: fila, stdout/stderr, cancelamento e artefactos.
+- **Políticas**: avaliar, criar, aprovar e consumir aprovações one-shot e ver
+  auditoria.
+- **Scheduler**: criar/pausar/retomar tarefas e entregar ocorrências a um agente.
+- **Agentes**: criar subagentes, enviar mensagens e ativar worker LLM explícito.
+- **Sistema**: diagnóstico, selftest real e benchmark frio/quente.
+
+A shell é local, mas os dados exigem o mesmo token da API, guardado em
+`<data_dir>/api_token`:
 
 ```bash
 TOKEN=$(cat ~/.local/share/sandboxlab/api_token)

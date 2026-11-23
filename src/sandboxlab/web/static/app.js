@@ -1,315 +1,415 @@
 "use strict";
+const state = { token: sessionStorage.getItem("sandboxlab_token") || "", currentTab: "run", currentJob: null };
+const $ = (id) => document.getElementById(id);
+const text = (id, value) => { $(id).textContent = value == null ? "" : String(value); };
+const pretty = (value) => JSON.stringify(value, null, 2);
+const show = (id, value) => text(id, typeof value === "string" ? value : pretty(value));
 
-const ROOT = new URL("./", window.location.href);
-const STORAGE_KEY = "sandboxlab.api.token";
-const ACTIVE_STATES = new Set(["queued", "running"]);
-const KNOWN_STATES = new Set(["queued", "running", "succeeded", "failed", "cancelled"]);
-const state = {
-  token: "",
-  selected: null,
-  refreshing: false,
-  artifacts: new Map(),
-};
-
-function byId(id) {
-  return document.getElementById(id);
+function button(label, onClick, className = "") {
+  const element = document.createElement("button");
+  element.type = "button";
+  element.className = className;
+  element.textContent = label;
+  element.addEventListener("click", onClick);
+  return element;
 }
 
-function endpoint(path) {
-  return new URL(path, ROOT);
-}
-
-function setMessage(value) {
-  byId("message").textContent = value || "";
-}
-
-function setConnection(value) {
-  byId("connection-state").textContent = value;
-}
-
-function saveToken(value) {
-  try {
-    if (value) {
-      window.sessionStorage.setItem(STORAGE_KEY, value);
-    } else {
-      window.sessionStorage.removeItem(STORAGE_KEY);
-    }
-  } catch (_error) {
-    // The console also works when browser storage is disabled.
+function listItem(title, detail) {
+  const item = document.createElement("li");
+  const strong = document.createElement("strong");
+  strong.textContent = title;
+  item.appendChild(strong);
+  if (detail) {
+    const small = document.createElement("small");
+    small.textContent = detail;
+    item.appendChild(small);
   }
-}
-
-function loadToken() {
-  try {
-    return window.sessionStorage.getItem(STORAGE_KEY) || "";
-  } catch (_error) {
-    return "";
-  }
-}
-
-async function responseError(response) {
-  let message = "Pedido falhou (" + String(response.status) + ").";
-  try {
-    const data = await response.json();
-    if (typeof data.detail === "string") {
-      message = data.detail;
-    }
-  } catch (_error) {
-    // Keep the generic status message for non-JSON failures.
-  }
-  const error = new Error(message);
-  error.status = response.status;
-  return error;
+  return item;
 }
 
 async function api(path, options = {}) {
   const headers = new Headers(options.headers || {});
-  headers.set("X-API-Token", state.token);
-  headers.set("Accept", "application/json");
-  const response = await fetch(endpoint(path), {...options, headers});
+  if (state.token) headers.set("X-API-Token", state.token);
+  if (options.json !== undefined) {
+    headers.set("Content-Type", "application/json");
+    options.body = JSON.stringify(options.json);
+  }
+  const response = await fetch(path, { ...options, headers });
+  if (response.status === 401) {
+    disconnect();
+    throw new Error("Autenticação necessária");
+  }
+  const contentType = response.headers.get("content-type") || "";
+  const data = contentType.includes("json") ? await response.json() : await response.text();
   if (!response.ok) {
-    throw await responseError(response);
+    const detail = data && data.detail ? data.detail : data;
+    throw new Error(typeof detail === "string" ? detail : pretty(detail));
   }
-  if (response.status === 204) {
-    return null;
-  }
-  return response.json();
+  return data;
 }
 
-function statusElement(status) {
+function disconnect() {
+  state.token = "";
+  sessionStorage.removeItem("sandboxlab_token");
+  $("console").hidden = true;
+  $("auth-panel").hidden = false;
+  text("connection-state", "Autenticação necessária");
+}
+
+function connect() {
+  $("console").hidden = false;
+  $("auth-panel").hidden = true;
+  text("connection-state", "Ligado à API local");
+  $("connection-state").classList.add("online");
+  selectTab(state.currentTab);
+}
+
+function selectTab(name) {
+  state.currentTab = name;
+  for (const panel of document.querySelectorAll(".tab-panel")) {
+    panel.hidden = panel.id !== "tab-" + name;
+  }
+  for (const tab of document.querySelectorAll(".tab")) {
+    const active = tab.dataset.tab === name;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+  }
+  refreshTab(name).catch((error) => show("run-output", error.message));
+}
+
+async function refreshTab(name) {
+  if (!state.token) return;
+  if (name === "jobs") return refreshJobs();
+  if (name === "policies") return refreshAudit();
+  if (name === "schedule") return refreshSchedule();
+  if (name === "agents") return refreshAgents();
+  if (name === "system") return refreshDoctor();
+}
+
+function policyScope() {
+  const portText = $("policy-port").value.trim();
+  return {
+    action: $("policy-action").value,
+    path: $("policy-path").value.trim() || null,
+    host: $("policy-host").value.trim() || null,
+    port: portText ? Number(portText) : null,
+  };
+}
+
+function policyBody() {
+  const source = $("policy-source").value.trim();
+  return { ...policyScope(), policy: source ? JSON.parse(source) : null };
+}
+
+async function refreshAudit() {
+  const events = await api("/policy/audit");
+  const list = $("policy-audit-list");
+  list.replaceChildren();
+  for (const event of events) {
+    list.appendChild(listItem(
+      event.sequence + ": " + event.event,
+      (event.action || "") + " " + (event.path || event.host || "") + " " + (event.reason || ""),
+    ));
+  }
+}
+
+function statusBadge(status) {
   const badge = document.createElement("span");
-  const safeStatus = KNOWN_STATES.has(status) ? status : "queued";
-  badge.className = "status status-" + safeStatus;
-  badge.textContent = KNOWN_STATES.has(status) ? status : "unknown";
+  badge.className = "status status-" + String(status).replace(/[^a-z-]/g, "");
+  badge.textContent = status;
   return badge;
 }
 
-function jobButton(job) {
-  const item = document.createElement("li");
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "job-button" + (job.id === state.selected ? " selected" : "");
-  button.setAttribute("aria-label", "Abrir job " + job.id);
-  const text = document.createElement("span");
-  const identifier = document.createElement("span");
-  identifier.className = "job-id";
-  identifier.textContent = job.id;
-  const date = document.createElement("span");
-  date.className = "job-date";
-  date.textContent = job.created_at || "—";
-  text.append(identifier, date);
-  button.append(text, statusElement(job.status));
-  button.addEventListener("click", () => {
-    void selectJob(job.id).catch(showError);
-  });
-  item.append(button);
-  return item;
-}
-
-function renderJobs(jobs) {
-  const list = byId("job-list");
-  list.replaceChildren(...jobs.map(jobButton));
-  byId("job-count").textContent = String(jobs.length);
-  byId("jobs-empty").hidden = jobs.length !== 0;
-}
-
-function renderDetail(job) {
-  byId("no-selection").hidden = true;
-  byId("detail-panel").hidden = false;
-  byId("detail-title").textContent = job.id;
-  byId("detail-status").replaceChildren(statusElement(job.status));
-  byId("detail-profile").textContent = job.profile || "—";
-  byId("detail-created").textContent = job.created_at || "—";
-  byId("detail-started").textContent = job.started_at || "—";
-  byId("detail-finished").textContent = job.finished_at || "—";
-  byId("cancel-job").disabled = !ACTIVE_STATES.has(job.status);
-  const report = job.report || {"relatório": "Ainda não disponível"};
-  byId("report-summary").textContent = JSON.stringify(report, null, 2);
-}
-
-function renderLogs(logs) {
-  byId("stdout").textContent = logs.stdout || "";
-  byId("stderr").textContent = logs.stderr || "";
-}
-
-function renderEvents(events) {
-  const items = events.map((event) => {
-    const item = document.createElement("li");
-    const action = document.createElement("span");
-    action.className = "event-action";
-    action.textContent = event.action || "event";
-    const time = document.createElement("span");
-    time.className = "event-time";
-    time.textContent = event.created_at || "";
-    const details = document.createElement("span");
-    details.className = "event-details";
-    details.textContent = JSON.stringify(event.details || {});
-    item.append(action, time, details);
-    return item;
-  });
-  byId("event-list").replaceChildren(...items);
-}
-
-function renderArtifacts(artifacts) {
-  state.artifacts = new Map(artifacts.map((artifact) => [artifact.id, artifact]));
-  const items = artifacts.map((artifact) => {
-    const item = document.createElement("li");
-    const metadata = document.createElement("div");
-    const name = document.createElement("span");
-    name.className = "artifact-name";
-    name.textContent = artifact.name;
-    const digest = document.createElement("span");
-    digest.className = "artifact-meta";
-    digest.textContent = String(artifact.size) + " bytes · " + artifact.mime + " · SHA256 " + artifact.sha256;
-    const report = document.createElement("span");
-    report.className = "artifact-report";
-    report.textContent = "job " + artifact.job_id + " · relatório " + (artifact.report_id || "pendente");
-    metadata.append(name, digest, report);
-    const download = document.createElement("button");
-    download.type = "button";
-    download.className = "secondary";
-    download.textContent = "Download";
-    download.addEventListener("click", () => {
-      void downloadArtifact(artifact.id).catch(showError);
-    });
-    item.append(metadata, download);
-    return item;
-  });
-  byId("artifact-list").replaceChildren(...items);
-  byId("artifact-count").textContent = String(artifacts.length);
-  byId("artifacts-empty").hidden = artifacts.length !== 0;
+async function refreshJobs() {
+  const jobs = await api("/jobs");
+  const selected = $("status-filter").value;
+  const list = $("job-list");
+  list.replaceChildren();
+  const visible = jobs.filter((job) => !selected || job.status === selected);
+  $("empty-jobs").hidden = visible.length > 0;
+  for (const job of visible) {
+    const row = document.createElement("li");
+    const select = button("", () => selectJob(job.id), "job-button");
+    const title = document.createElement("span");
+    title.className = "job-title";
+    title.textContent = job.request.binary;
+    const id = document.createElement("span");
+    id.className = "job-id";
+    id.textContent = job.id.slice(0, 12);
+    const left = document.createElement("span");
+    left.append(title, id);
+    select.append(left, statusBadge(job.status));
+    row.appendChild(select);
+    list.appendChild(row);
+  }
 }
 
 async function selectJob(jobId) {
-  state.selected = jobId;
-  const encoded = encodeURIComponent(jobId);
-  const base = "jobs/" + encoded;
-  const [job, logs, events, artifacts] = await Promise.all([
-    api(base),
-    api(base + "/logs"),
-    api(base + "/events"),
-    api(base + "/artifacts"),
-  ]);
-  if (state.selected !== jobId) {
-    return;
-  }
-  renderDetail(job);
-  renderLogs(logs);
-  renderEvents(events);
-  renderArtifacts(artifacts);
+  const job = await api("/jobs/" + encodeURIComponent(jobId));
+  state.currentJob = job;
+  $("detail-panel").hidden = false;
+  text("job-title", job.request.binary + " — " + job.status);
+  $("cancel-job").disabled = !["queued", "running"].includes(job.status);
+  const output = job.report && job.report.output ? job.report.output : {};
+  text("stdout", output.stdout || "");
+  text("stderr", output.stderr || "");
+  await refreshArtifacts();
 }
 
-async function refresh() {
-  if (!state.token || state.refreshing) {
-    return;
-  }
-  state.refreshing = true;
-  try {
-    const filter = byId("status-filter").value;
-    const suffix = filter ? "?status=" + encodeURIComponent(filter) : "";
-    const jobs = await api("jobs" + suffix);
-    renderJobs(jobs);
-    setConnection("Ligado · atualização automática");
-    if (state.selected && jobs.some((job) => job.id === state.selected)) {
-      await selectJob(state.selected);
-    }
-    setMessage("");
-  } catch (error) {
-    showError(error);
-  } finally {
-    state.refreshing = false;
+async function refreshArtifacts() {
+  if (!state.currentJob) return;
+  const artifacts = await api("/jobs/" + encodeURIComponent(state.currentJob.id) + "/artifacts");
+  const list = $("artifact-list");
+  list.replaceChildren();
+  for (const artifact of artifacts) {
+    const row = listItem(artifact.name + " (" + artifact.size + " bytes)", artifact.sha256);
+    row.appendChild(button("Download", () => downloadArtifact(artifact)));
+    list.appendChild(row);
   }
 }
 
-function showError(error) {
-  if (error && error.status === 401) {
-    logout("Sessão terminada: token inválido.");
-    return;
-  }
-  setMessage(error instanceof Error ? error.message : "Falha inesperada.");
-  setConnection("Erro de ligação");
-}
-
-function logout(message = "") {
-  state.token = "";
-  state.selected = null;
-  state.artifacts.clear();
-  saveToken("");
-  byId("token").value = "";
-  byId("console").hidden = true;
-  byId("detail-panel").hidden = true;
-  byId("no-selection").hidden = false;
-  byId("auth-panel").hidden = false;
-  setConnection("Autenticação necessária");
-  setMessage(message);
-}
-
-async function downloadArtifact(artifactId) {
-  const artifact = state.artifacts.get(artifactId);
-  const response = await fetch(endpoint("artifacts/" + encodeURIComponent(artifactId) + "/download"), {
-    headers: {"X-API-Token": state.token, "Accept": "application/octet-stream"},
+async function downloadArtifact(artifact) {
+  const response = await fetch("/artifacts/" + encodeURIComponent(artifact.id) + "/download", {
+    headers: { "X-API-Token": state.token },
   });
-  if (!response.ok) {
-    throw await responseError(response);
-  }
+  if (!response.ok) throw new Error("Falha no download do artefacto");
   const blob = await response.blob();
-  const href = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = href;
-  anchor.download = artifact ? artifact.name : "artifact.bin";
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = artifact.name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-byId("auth-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  state.token = byId("token").value;
-  if (!state.token) {
-    return;
+async function refreshSchedule() {
+  const [tasks, deliveries] = await Promise.all([
+    api("/schedule"),
+    api("/schedule/deliveries"),
+  ]);
+  const list = $("schedule-list");
+  list.replaceChildren();
+  for (const task of tasks) {
+    const row = listItem(task.title, task.rrule + " — " + task.status);
+    const actions = document.createElement("div");
+    actions.className = "task-actions";
+    if (task.status === "active") {
+      actions.appendChild(button("Pausar", async () => {
+        await api("/schedule/" + encodeURIComponent(task.id) + "/pause", { method: "POST" });
+        await refreshSchedule();
+      }));
+    } else if (task.status === "paused") {
+      actions.appendChild(button("Retomar", async () => {
+        await api("/schedule/" + encodeURIComponent(task.id) + "/resume", { method: "POST" });
+        await refreshSchedule();
+      }));
+    }
+    actions.appendChild(button("Eliminar", async () => {
+      await api("/schedule/" + encodeURIComponent(task.id), { method: "DELETE" });
+      await refreshSchedule();
+    }, "danger"));
+    row.appendChild(actions);
+    list.appendChild(row);
   }
-  saveToken(state.token);
-  byId("auth-panel").hidden = true;
-  byId("console").hidden = false;
-  setConnection("A ligar…");
-  void refresh();
-});
-
-byId("refresh").addEventListener("click", () => void refresh());
-byId("status-filter").addEventListener("change", () => void refresh());
-byId("logout").addEventListener("click", () => logout());
-byId("cancel-job").addEventListener("click", () => {
-  if (!state.selected) {
-    return;
+  const deliveryList = $("delivery-list");
+  deliveryList.replaceChildren();
+  for (const delivery of deliveries) {
+    deliveryList.appendChild(listItem(
+      delivery.status + " — " + delivery.target,
+      delivery.task_id + " " + delivery.scheduled_at + " tentativas=" + delivery.attempts,
+    ));
   }
-  void api("jobs/" + encodeURIComponent(state.selected) + "/cancel", {method: "POST"})
-    .then(refresh)
-    .catch(showError);
-});
-byId("upload-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  const input = byId("artifact-file");
-  const file = input.files && input.files[0];
-  if (!file || !state.selected) {
-    return;
-  }
-  const path = "jobs/" + encodeURIComponent(state.selected) + "/artifacts?name=" + encodeURIComponent(file.name);
-  void api(path, {
-    method: "POST",
-    headers: {"Content-Type": file.type || "application/octet-stream"},
-    body: file,
-  }).then(() => {
-    input.value = "";
-    return refresh();
-  }).catch(showError);
-});
-
-state.token = loadToken();
-if (state.token) {
-  byId("token").value = state.token;
-  byId("auth-panel").hidden = true;
-  byId("console").hidden = false;
-  void refresh();
 }
-window.setInterval(() => void refresh(), 2000);
+
+async function refreshAgents() {
+  const agents = await api("/agents");
+  const list = $("agent-list");
+  list.replaceChildren();
+  for (const agent of agents) {
+    const result = agent.result === null ? "" : " resultado=" + pretty(agent.result);
+    const row = listItem(agent.name + " — " + agent.status, agent.description + result);
+    row.appendChild(button("Cancelar", async () => {
+      await api("/agents/" + encodeURIComponent(agent.name) + "/cancel", { method: "POST" });
+      await refreshAgents();
+    }, "danger"));
+    list.appendChild(row);
+  }
+}
+
+async function refreshDoctor() {
+  const data = await api("/system/doctor");
+  show("system-doctor-output", data);
+}
+
+function bind(id, event, handler) {
+  $(id).addEventListener(event, async (eventObject) => {
+    eventObject.preventDefault();
+    try {
+      await handler(eventObject);
+    } catch (error) {
+      const output = {
+        "run-form": "run-output",
+        "policy-form": "policy-output",
+        "schedule-form": "schedule-output",
+        "agent-form": "agent-output",
+      }[id] || "run-output";
+      show(output, { error: error.message });
+    }
+  });
+}
+
+function init() {
+  $("auth-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    state.token = $("token").value.trim();
+    sessionStorage.setItem("sandboxlab_token", state.token);
+    try {
+      await api("/system/doctor");
+      connect();
+    } catch (error) {
+      disconnect();
+      text("connection-state", error.message);
+    }
+  });
+  for (const tab of document.querySelectorAll(".tab")) {
+    tab.addEventListener("click", () => selectTab(tab.dataset.tab));
+  }
+
+  bind("run-form", "submit", async () => {
+    const job = await api("/jobs", {
+      method: "POST",
+      json: {
+        binary: $("run-binary").value.trim(),
+        profile: $("run-profile").value,
+        warm_pool: $("run-warm-pool").checked,
+      },
+    });
+    show("run-output", job);
+    await refreshJobs();
+  });
+  bind("refresh", "click", refreshJobs);
+  bind("status-filter", "change", refreshJobs);
+  bind("cancel-job", "click", async () => {
+    if (!state.currentJob) return;
+    await api("/jobs/" + encodeURIComponent(state.currentJob.id) + "/cancel", { method: "POST" });
+    await selectJob(state.currentJob.id);
+    await refreshJobs();
+  });
+  bind("artifact-form", "submit", async () => {
+    if (!state.currentJob) return;
+    const name = $("artifact-name").value.trim();
+    await api("/jobs/" + encodeURIComponent(state.currentJob.id) + "/artifacts?name=" + encodeURIComponent(name), {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream", "X-Artifact-Name": name },
+      body: name,
+    });
+    $("artifact-name").value = "";
+    await refreshArtifacts();
+  });
+
+  bind("policy-form", "submit", async () => {
+    const result = await api("/policy/evaluate", { method: "POST", json: policyBody() });
+    show("policy-output", result);
+  });
+  bind("policy-request", "click", async () => {
+    const result = await api("/policy/approvals", { method: "POST", json: policyBody() });
+    $("policy-id").value = result.id;
+    show("policy-output", result);
+    await refreshAudit();
+  });
+  bind("policy-approve", "click", async () => {
+    const id = $("policy-id").value.trim();
+    const result = await api("/policy/approvals/" + encodeURIComponent(id) + "/approve", { method: "POST" });
+    show("policy-output", result);
+    await refreshAudit();
+  });
+  bind("policy-consume", "click", async () => {
+    const id = $("policy-id").value.trim();
+    const result = await api("/policy/approvals/" + encodeURIComponent(id) + "/consume", {
+      method: "POST",
+      json: policyScope(),
+    });
+    show("policy-output", result);
+    await refreshAudit();
+  });
+  bind("policy-show", "click", async () => {
+    const id = $("policy-id").value.trim();
+    show("policy-output", await api("/policy/approvals/" + encodeURIComponent(id)));
+  });
+  bind("policy-audit-button", "click", refreshAudit);
+
+  bind("schedule-form", "submit", async () => {
+    const task = await api("/schedule", {
+      method: "POST",
+      json: {
+        title: $("schedule-title").value.trim(),
+        prompt: $("schedule-prompt").value,
+        rrule: $("schedule-rrule").value,
+        target: $("schedule-target").value,
+      },
+    });
+    show("schedule-output", task);
+    await refreshSchedule();
+  });
+  bind("schedule-run-once", "click", async () => {
+    const result = await api("/schedule/service/run-once", {
+      method: "POST",
+      json: { agent: $("schedule-agent").value.trim() || null },
+    });
+    show("schedule-output", result);
+    await refreshSchedule();
+  });
+  bind("schedule-refresh", "click", refreshSchedule);
+
+  bind("agent-form", "submit", async () => {
+    const result = await api("/agents", {
+      method: "POST",
+      json: {
+        name: $("agent-name").value.trim(),
+        description: $("agent-description").value,
+        llm: $("agent-llm").checked,
+        system_prompt: $("agent-system-prompt").value || null,
+        approval_id: $("agent-approval-id").value.trim() || null,
+      },
+    });
+    show("agent-output", result);
+    await refreshAgents();
+  });
+  bind("agent-send", "click", async () => {
+    const name = $("agent-message-name").value.trim();
+    const result = await api("/agents/" + encodeURIComponent(name) + "/messages", {
+      method: "POST",
+      json: {
+        content: $("agent-message").value,
+        approval_id: $("agent-approval-id").value.trim() || null,
+      },
+    });
+    show("agent-output", result);
+    await refreshAgents();
+  });
+  bind("agent-refresh", "click", refreshAgents);
+
+  bind("system-doctor-button", "click", refreshDoctor);
+  bind("system-selftest", "click", async () => {
+    show("system-selftest-output", "A executar selftest real...");
+    show("system-selftest-output", await api("/system/selftest", { method: "POST" }));
+  });
+  bind("system-benchmark", "click", async () => {
+    show("system-benchmark-output", "A medir boot frio e aquisição quente...");
+    show("system-benchmark-output", await api("/system/benchmark", {
+      method: "POST",
+      json: { include_vm: true, include_warm_pool: true },
+    }));
+  });
+
+  setInterval(() => {
+    if (!state.token) return;
+    if (state.currentTab === "jobs") refreshJobs().catch(() => {});
+    if (state.currentTab === "schedule") refreshSchedule().catch(() => {});
+    if (state.currentTab === "agents") refreshAgents().catch(() => {});
+  }, 2000);
+
+  if (state.token) connect();
+}
+
+init();

@@ -154,6 +154,13 @@ sandboxlab vm selftest      # 12 verificações: execução, isolamento, fugas e
 .venv/bin/sandboxlab gui     # 4 ecrãs: Executar, Resultado, Histórico, Sistema
 ```
 
+## Consola visual completa
+
+Depois de `sandboxlab api --port 8765`, abrir `http://127.0.0.1:8765/web`.
+A consola visual inclui separadores para Executar, Jobs, Políticas, Scheduler,
+Agentes e Sistema, incluindo aprovações one-shot, entrega RRULE, subagentes
+LLM, selftest e benchmarks frio/quente. O token é o mesmo da API.
+
 ## Capacidades avançadas
 
 ```bash
