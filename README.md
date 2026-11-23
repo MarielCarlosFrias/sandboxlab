@@ -4,9 +4,12 @@ Sandbox **leve e descartável** para testar programas (binários, scripts,
 código gerado por IA) sem os instalar na tua máquina — com um relatório
 estruturado que humanos **e agentes de IA** conseguem consumir.
 
-- Humanos: CLI (GUI na fase 7).
-- Agentes de IA: CLI com `--json` (MCP na fase 6).
-- Linux com bubblewrap (nível 1); Windows na fase 10.
+- Humanos: CLI, GUI e consola Web `/web`.
+- Agentes de IA: CLI com `--json`, MCP, API e adaptador LLM explícito.
+- Linux com bubblewrap/microVM KVM; Windows com WSL2/WHPX quando disponível.
+
+**Guia completo de utilização:** [docs/USAGE.md](<docs/USAGE.md>).
+Inclui jobs, políticas, scheduler, subagentes, LLM, warm-pool e CI.
 
 ## Instalação (desenvolvimento)
 
@@ -113,7 +116,7 @@ a API `GET/POST /settings`; os tetos do servidor MCP prevalecem sempre.
 | `staging_cache` | true | cache de staging (hardlinks) |
 | `keep_runs` | 200 | relatórios no histórico |
 
-## Windows (fase 10)
+## Windows
 
 O mesmo comando e o mesmo schema em Windows:
 
@@ -142,7 +145,7 @@ fechado.
 
 ```bash
 sandboxlab vm install --from-local
-sandboxlab vm selftest      # 11 verificações: execução, isolamento, fugas e SHA
+sandboxlab vm selftest      # 12 verificações: execução, isolamento, fugas e SHA
 ```
 
 ## Interface gráfica
@@ -150,6 +153,34 @@ sandboxlab vm selftest      # 11 verificações: execução, isolamento, fugas e
 ```bash
 .venv/bin/sandboxlab gui     # 4 ecrãs: Executar, Resultado, Histórico, Sistema
 ```
+
+## Capacidades avançadas
+
+```bash
+# Diagnóstico e guia
+sandboxlab doctor --json
+sandboxlab guide --json
+
+# Jobs duráveis (submit não executa; work processa a fila)
+sandboxlab jobs submit ./ola.sh --profile vm-paranoico --json
+sandboxlab jobs work --json
+
+# Políticas e aprovações one-shot
+sandboxlab policy evaluate read --path /tmp/ficheiro --json
+sandboxlab policy audit --json
+
+# Scheduler e subagentes persistentes
+sandboxlab agents create worker --json
+sandboxlab schedule create "exemplo" "trabalho" --rrule $'DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY;COUNT=1' --json
+sandboxlab schedule run-once --agent worker --json
+
+# LLM só com configuração explícita
+export SANDBOXLAB_LLM_ENDPOINT=http://127.0.0.1:8000/v1/chat/completions
+export SANDBOXLAB_LLM_MODEL=local-model
+sandboxlab agents run llm-worker --message "Resume" --llm --json
+```
+
+O guia completo está em [docs/USAGE.md](<docs/USAGE.md>).
 
 O ecrã **Executar** aceita: programa (ficheiro **ou pasta**), ponto de
 entrada, argumentos, ficheiros de entrada, perfil, timeout, memória, CPU,
@@ -193,8 +224,9 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/unit/test_gui.py -q
 
 No Windows, os mesmos comandos geram `dist\sandboxlab.exe` e
 `dist\sandboxlab-gui.exe` (o PyInstaller **não** cruza plataformas: o
-`.exe` tem de ser construído numa máquina Windows — o CI faz isso
-automaticamente e publica os artefactos).
+`.exe` tem de ser construído numa máquina Windows — o workflow CI prepara
+isso quando executado numa máquina Windows; a execução remota ainda não foi
+corrida neste checkout).
 
 O binário da CLI **não** inclui o PySide6 (de propósito: é mais leve e
 corre em servidores); a GUI é um build separado.

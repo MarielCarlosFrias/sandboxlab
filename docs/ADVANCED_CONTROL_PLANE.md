@@ -5,6 +5,26 @@ exige `X-API-Token` ou `Authorization: Bearer`. O token é criado com
 permissões restritas. As rotas abaixo não iniciam código hostil sem um pedido
 explícito.
 
+## CLI de utilização
+
+Além de `run`, `vm`, `api`, `mcp` e `gui`, a CLI expõe:
+
+- `doctor`: capacidades reais, imagem VM, minisign, Podman e próximos comandos.
+- `guide`: ligação para `docs/USAGE.md` e primeiros comandos seguros.
+- `jobs submit/list/show/cancel/events/audit/work`: submissão persistente e
+  processamento explícito da fila com `work`.
+- `policy evaluate/request/approve/consume/show/audit`: políticas e aprovações
+  persistentes one-shot em `approvals.db`.
+- `schedule create/list/pause/resume/delete/poll/run-once`: RRULE e entrega
+  apenas a um destinatário explícito com `--agent`.
+- `agents list/create/send/run/messages/cancel`: agentes persistentes e workers
+  LLM opt-in. `agents run --llm` exige `SANDBOXLAB_LLM_ENDPOINT` e
+  `SANDBOXLAB_LLM_MODEL`; nenhum fornecedor é escolhido implicitamente.
+
+A CLI e a API partilham `agents/registry.json`. `schedule run-once` usa o
+mesmo destinatário persistente. O serviço duradouro com reutilização de VMs e
+entrega em background deve ser executado pela API, não por uma CLI isolada.
+
 ## Jobs
 
 - `POST /jobs`: persiste um job `queued`; o runner reclama-o atomicamente.
@@ -76,7 +96,7 @@ host.
 
 ## Limites verificados nesta máquina
 
-- Pipeline local completa: **605 testes passados e 5 skips**, wheel e sdist
+- Pipeline global final: **632 testes passados e 6 skips**, wheel e sdist
   construídos com sucesso.
 - Kernel minimalista: selftest 12/12, Python/bundle reais, memória de pico
   observada cerca de 80 MB.

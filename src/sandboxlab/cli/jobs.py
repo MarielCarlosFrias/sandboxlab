@@ -45,7 +45,14 @@ def _emit(value: Any, json_output: bool) -> None:
                 typer.echo(
                     "  ".join(
                         f"{key}={item[key]}"
-                        for key in ("id", "job_id", "status", "profile", "action", "created_at")
+                        for key in (
+                            "id",
+                            "job_id",
+                            "status",
+                            "profile",
+                            "action",
+                            "created_at",
+                        )
                         if key in item
                     )
                 )
@@ -71,7 +78,11 @@ def _fail(
                 {
                     "error": {
                         "type": error_type
-                        or (type(exc).__name__ if isinstance(exc, Exception) else "CLIError"),
+                        or (
+                            type(exc).__name__
+                            if isinstance(exc, Exception)
+                            else "CLIError"
+                        ),
                         "message": str(exc),
                         "exit_code": code,
                     }
@@ -139,7 +150,11 @@ def _build_request(
 ) -> RunRequest:
     # Um objeto JSON no primeiro argumento é aceite como conveniência para
     # automação, mas --request deixa a intenção explícita e suporta ficheiros.
-    inline = binary if source is None and binary and binary.lstrip().startswith("{") else None
+    inline = (
+        binary
+        if source is None and binary and binary.lstrip().startswith("{")
+        else None
+    )
     selected_source = source or inline
     if selected_source is not None:
         if (source is not None and binary is not None) or args:
@@ -179,8 +194,12 @@ def _job_not_found(job_id: str, exc: JobNotFoundError, json_output: bool) -> Non
 
 @jobs_app.command("submit")
 def submit(
-    binary: str | None = typer.Argument(None, help="Programa ou objeto RunRequest JSON."),
-    args: list[str] | None = typer.Argument(None, help="Argumentos do programa (após --)."),
+    binary: str | None = typer.Argument(
+        None, help="Programa ou objeto RunRequest JSON."
+    ),
+    args: list[str] | None = typer.Argument(
+        None, help="Argumentos do programa (após --)."
+    ),
     request_json: str | None = typer.Option(
         None,
         "--request",
@@ -235,7 +254,9 @@ def submit(
 
 @jobs_app.command("list")
 def list_jobs(
-    status: str | None = typer.Option(None, "--status", help="queued | running | succeeded | failed | cancelled."),
+    status: str | None = typer.Option(
+        None, "--status", help="queued | running | succeeded | failed | cancelled."
+    ),
     profile: str | None = typer.Option(None, "--profile", "-p"),
     limit: int | None = typer.Option(None, "--limit", "-n", min=1),
     json_output: bool = typer.Option(False, "--json", help="Saída apenas em JSON."),
@@ -274,7 +295,9 @@ def show(
 @jobs_app.command("cancel")
 def cancel(
     job_id: str = typer.Argument(..., help="ID do job."),
-    reason: str = typer.Option("cancelled through CLI", "--reason", help="Razão auditada."),
+    reason: str = typer.Option(
+        "cancelled through CLI", "--reason", help="Razão auditada."
+    ),
     json_output: bool = typer.Option(False, "--json", help="Saída apenas em JSON."),
 ) -> None:
     """Cancela persistentemente um job queued/running; não inventa cancelamento remoto."""

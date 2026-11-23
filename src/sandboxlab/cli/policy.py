@@ -59,7 +59,8 @@ def _fail(
     if json_output:
         payload = {
             "error": {
-                "type": error_type or (type(exc).__name__ if isinstance(exc, Exception) else "CLIError"),
+                "type": error_type
+                or (type(exc).__name__ if isinstance(exc, Exception) else "CLIError"),
                 "message": message,
                 "exit_code": code,
             }
@@ -221,7 +222,10 @@ def approve(
         _fail(exc, code=2, json_output=json_output)
     except (OSError, sqlite3.Error) as exc:
         _fail(exc, code=4, json_output=json_output)
-    _emit({"id": request_id, "approved": True, "status": current.status.value}, json_output)
+    _emit(
+        {"id": request_id, "approved": True, "status": current.status.value},
+        json_output,
+    )
 
 
 @policy_app.command("consume")

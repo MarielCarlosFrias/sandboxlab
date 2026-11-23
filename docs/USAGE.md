@@ -1,0 +1,194 @@
+# Onde e como usar o SandboxLab
+
+O SandboxLab executa programas isolados e devolve um relatório estruturado.
+Pode ser usado pela CLI, pela API REST/consola Web, por MCP ou por workers
+explícitos de subagentes. O relatório apresenta evidências, não uma declaração
+de que o programa é seguro.
+
+## Onde executar
+
+Neste checkout:
+
+```bash
+cd "/home/theking1x/Harnerss Deepseek/sandboxlab"
+.venv/bin/sandboxlab doctor --json
+.venv/bin/sandboxlab guide --json
+.venv/bin/sandboxlab probe --json
+```
+
+Depois de `pip install .`, o comando é simplesmente `sandboxlab`. Os
+binários opcionais ficam em `dist/sandboxlab` e `dist/sandboxlab-gui`.
+A wheel e o sdist são criados em `dist/` com `python -m build`.
+
+Nesta máquina existe KVM/QEMU, imagem VM otimizada, minisign e Podman
+rootless em cache. Windows/WSL/WHPX não está disponível e não é simulado.
+
+## Primeiros passos
+
+```bash
+.venv/bin/sandboxlab doctor
+.venv/bin/sandboxlab vm selftest
+.venv/bin/sandboxlab run ./ola.sh --profile vm-paranoico --json
+```
+
+O selftest executa uma microVM real e verifica 12 propriedades de isolamento.
+O benchmark frio medido nesta máquina foi `vm_boot.p95=392,1 ms`.
+
+## Executar programas e bundles
+
+```bash
+# Perfil normal (bwrap quando disponível)
+sandboxlab run ./programa --json
+
+# MicroVM KVM (nível 0)
+sandboxlab run ./ola.sh --profile vm-paranoico --json
+
+# Bundle com ponto de entrada e dados
+sandboxlab run ./minha-app --entrypoint bin/main.py --input dados.txt --json
+
+# Warm-pool process-local; uma CLI isolada ainda paga o boot inicial
+sandboxlab run ./ola.sh --profile vm-paranoico --warm-pool --json
+
+# Medição fria e aquisição quente separadas
+sandboxlab benchmark --include-vm --include-warm-pool --json
+```
+
+O pool é opt-in. Em API/jobs, VMs podem ser reutilizadas enquanto o processo
+está ativo. Cancelamento ou erro de protocolo destrói a VM afetada.
+
+## Jobs duráveis
+
+```bash
+# Persistir sem iniciar um worker
+sandboxlab jobs submit ./ola.sh --profile vm-paranoico --json
+
+# Ver a fila sem executar nada
+sandboxlab jobs list --json
+sandboxlab jobs show <job_id> --json
+
+# Processar a fila neste processo e terminar quando estiver vazia
+sandboxlab jobs work --json
+
+# Consultar ou cancelar
+sandboxlab jobs events <job_id> --json
+sandboxlab jobs cancel <job_id> --json
+sandboxlab jobs audit --json
+```
+
+`jobs submit` não executa o programa. `jobs work` é o comando explícito
+que inicia o processamento local. A API REST oferece o serviço duradouro
+equivalente.
+
+## Políticas e aprovações one-shot
+
+Exemplo de política que permite pedir aprovação apenas para leitura numa pasta:
+
+```bash
+cat > /tmp/policy.json <<'JSON'
+{"default_decision":"deny","rules":[{"action":"read","decision":"ask","path":"/tmp/sandboxlab-allow"}]}
+JSON
+mkdir -p /tmp/sandboxlab-allow
+
+sandboxlab policy evaluate read --path /tmp/sandboxlab-allow/file.txt --policy @/tmp/policy.json --json
+sandboxlab policy request read --path /tmp/sandboxlab-allow/file.txt --policy @/tmp/policy.json --json
+```
+
+O segundo comando devolve `"id"` com estado `pending`. A aprovação e o
+consumo são passos explícitos:
+
+```bash
+sandboxlab policy approve "$ID" --policy @/tmp/policy.json --json
+sandboxlab policy consume "$ID" --path /tmp/sandboxlab-allow/file.txt --policy @/tmp/policy.json --json
+sandboxlab policy show "$ID" --policy @/tmp/policy.json --json
+sandboxlab policy audit --policy @/tmp/policy.json --json
+```
+
+Uma segunda utilização do mesmo ID falha. A API usa SQLite em
+`<data_dir>/approvals.db`; a cadeia de auditoria também é verificada.
+
+## Scheduler e subagentes
+
+```bash
+# Criar um destinatário persistente
+sandboxlab agents create worker --json
+
+# Criar uma tarefa sem iniciar trabalho
+sandboxlab schedule create "exemplo" "executar tarefa" \
+  --rrule $'DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY;COUNT=1' --json
+
+# Entregar uma ocorrência apenas ao destinatário explícito
+sandboxlab schedule run-once --agent worker --json
+
+# Consultar estado e histórico
+sandboxlab schedule list --json
+sandboxlab agents messages worker --json
+sandboxlab schedule delete <task_id> --json
+```
+
+Sem `--agent`, `run-once` não executa nem reconhece ocorrências. A entrega
+normal é at-least-once. `TransactionalSchedulerService` suporta exactly-once
+apenas para efeitos feitos na mesma transação SQLite.
+
+## LLM explícito
+
+Nenhum fornecedor é escolhido ou contactado por omissão. Configure endpoint e
+modelo antes de usar `--llm`:
+
+```bash
+export SANDBOXLAB_LLM_ENDPOINT=http://127.0.0.1:8000/v1/chat/completions
+export SANDBOXLAB_LLM_MODEL=local-model
+# Opcional: export SANDBOXLAB_LLM_API_KEY=...
+
+sandboxlab agents run llm-worker --message "Resume o projeto" --llm --json
+```
+
+O adaptador usa HTTP real, valida resposta e aplica políticas de rede. Não
+houve validação de um fornecedor externo nesta máquina; os testes usam um
+servidor HTTP local.
+
+## API REST e consola Web
+
+```bash
+sandboxlab api --port 8765
+```
+
+Abrir `http://127.0.0.1:8765/web`. A shell é local, mas os dados exigem o
+mesmo token da API, guardado em `<data_dir>/api_token`:
+
+```bash
+TOKEN=$(cat ~/.local/share/sandboxlab/api_token)
+curl -H "X-API-Token: $TOKEN" http://127.0.0.1:8765/jobs
+curl -H "X-API-Token: $TOKEN" http://127.0.0.1:8765/schedule
+curl -H "X-API-Token: $TOKEN" http://127.0.0.1:8765/agents
+```
+
+Também existem endpoints para políticas, entregas e artefactos. O servidor
+fica apenas em `127.0.0.1`; não o exponha publicamente sem outra camada de
+autenticação.
+
+## MCP e GUI
+
+```bash
+sandboxlab mcp
+sandboxlab gui
+```
+
+A GUI requer PySide6 e uma sessão gráfica. O binário CLI não inclui PySide6.
+
+## CI e validação
+
+```bash
+./scripts/ci_local.sh
+```
+
+O pipeline local executa Ruff, formatter, testes e build. O workflow está em
+`.github/workflows/advanced-platform.yml`. O CI remoto ainda não foi
+executado porque este checkout não tem remote configurado; é necessário
+configurar um remote e fazer push para obter essa evidência independente.
+
+## Windows
+
+Num host Windows real, use `.venv\\Scripts\\sandboxlab` com os mesmos
+perfis e opções. WSL2/WHPX só é usado quando o probe confirma disponibilidade.
+Neste checkout, Windows não foi validado localmente; os testes condicionais e
+o workflow Windows fornecem a via de validação adequada.

@@ -36,7 +36,12 @@ def test_submit_does_not_start_worker_and_work_drains_then_idles(
     local_data, monkeypatch
 ):
     from sandboxlab.core import engine
+    from sandboxlab.core.job_runner import JobRunner
 
+    def no_background_start(self):
+        raise AssertionError("CLI submit/work não deve criar worker em background")
+
+    monkeypatch.setattr(JobRunner, "start", no_background_start)
     calls = []
 
     def fake_run(request, run_id=None):
@@ -56,13 +61,14 @@ def test_submit_does_not_start_worker_and_work_drains_then_idles(
     created = submit()
     assert created["status"] == "queued"
     assert calls == []
-    assert not any(thread.name.startswith("sandboxlab-job-") for thread in __import__("threading").enumerate())
 
     store = JobStore(local_data / "jobs.db")
     assert store.get(created["id"]).status is JobStatus.QUEUED
     listed = json.loads(invoke(["list", "--status", "queued", "--json"]).stdout)
     assert [job["id"] for job in listed] == [created["id"]]
-    assert json.loads(invoke(["show", created["id"], "--json"]).stdout)["report"] is None
+    assert (
+        json.loads(invoke(["show", created["id"], "--json"]).stdout)["report"] is None
+    )
 
     drained = json.loads(invoke(["work", "--json"]).stdout)
     assert drained["processed"] == 1
@@ -72,7 +78,11 @@ def test_submit_does_not_start_worker_and_work_drains_then_idles(
     assert store.get(created["id"]).report["output"]["stdout"] == "done"
 
     events = json.loads(invoke(["events", created["id"], "--json"]).stdout)
-    assert [event["action"] for event in events] == ["created", "transition", "transition"]
+    assert [event["action"] for event in events] == [
+        "created",
+        "transition",
+        "transition",
+    ]
     audited = json.loads(invoke(["audit", "--json"]).stdout)
     assert len(audited) == 3
     assert store.verify_audit()
@@ -93,7 +103,10 @@ def test_cancel_persists_and_worker_skips_cancelled_job(local_data, monkeypatch)
     )
     assert cancelled["status"] == "cancelled"
     assert cancelled["reason"] == "not needed"
-    assert JobStore(local_data / "jobs.db").get(created["id"]).status is JobStatus.CANCELLED
+    assert (
+        JobStore(local_data / "jobs.db").get(created["id"]).status
+        is JobStatus.CANCELLED
+    )
     assert json.loads(invoke(["work", "--json"]).stdout)["processed"] == 0
     assert calls == []
     # Cancelamento é idempotente e preserva a razão original.

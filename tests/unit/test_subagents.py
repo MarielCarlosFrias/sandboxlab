@@ -460,9 +460,7 @@ def test_persistent_results_and_worker_errors_are_json_safe(tmp_path):
     with pytest.raises(TypeError, match="non-finite"):
         restored.complete("success", float("nan"))
     assert restored.get("success").result == previous
-    json.dumps(
-        json.loads(state_path.read_text(encoding="utf-8")), allow_nan=False
-    )
+    json.dumps(json.loads(state_path.read_text(encoding="utf-8")), allow_nan=False)
 
 
 def test_persistent_cancellation_survives_restart(tmp_path):

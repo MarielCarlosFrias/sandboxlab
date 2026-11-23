@@ -94,6 +94,9 @@ def test_run_once_delivers_only_to_explicit_persistent_agent(local_data):
     messages = registry(local_data).messages("worker")
     assert [message.content for message in messages] == ["mensagem agendada"]
     # A mesma ocorrência não é entregue duas vezes após acknowledge.
-    assert json.loads(
-        invoke(["run-once", "--agent", "worker", "--now", NOW, "--json"]).stdout
-    ) == []
+    assert (
+        json.loads(
+            invoke(["run-once", "--agent", "worker", "--now", NOW, "--json"]).stdout
+        )
+        == []
+    )

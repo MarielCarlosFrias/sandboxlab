@@ -145,7 +145,9 @@ def run_agent(
             )
             registry.create(name, "Subagente local", worker=worker)
         elif llm:
-            raise ValueError("O agente já existe; cria outro para registar um worker LLM")
+            raise ValueError(
+                "O agente já existe; cria outro para registar um worker LLM"
+            )
         message_id = registry.send_message(name, message, approval_id=approval_id)
         row = _wait(registry, name, timeout_s)
         _raise_worker_error(row)

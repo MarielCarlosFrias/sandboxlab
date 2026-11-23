@@ -32,7 +32,9 @@ def doctor(json_output: bool = typer.Option(False, "--json")) -> None:
     except MinisignUnavailableError:
         minisign = None
     cached_podman = Path.home() / ".cache/sandboxlab/podman/root/usr/bin/podman"
-    podman = shutil.which("podman") or (str(cached_podman) if cached_podman.is_file() else None)
+    podman = shutil.which("podman") or (
+        str(cached_podman) if cached_podman.is_file() else None
+    )
     ready_vm = image is not None and caps.vm_accel in ("kvm", "whpx")
     result = {
         "platform": caps.platform,
@@ -47,7 +49,9 @@ def doctor(json_output: bool = typer.Option(False, "--json")) -> None:
         "data_dir": str(data_dir()),
         "next_commands": [
             "sandboxlab guide",
-            "sandboxlab vm selftest" if ready_vm else "sandboxlab vm install --from-local",
+            "sandboxlab vm selftest"
+            if ready_vm
+            else "sandboxlab vm install --from-local",
             "sandboxlab run ./prog --profile vm-paranoico --json"
             if ready_vm
             else "sandboxlab run ./prog --json",

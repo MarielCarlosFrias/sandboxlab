@@ -40,7 +40,8 @@ def _fail(exc) -> None:
 
 from .agents import agents_app as _agents_app
 from .jobs import jobs_app as _jobs_app
-from .onboarding import doctor as _doctor, guide as _guide
+from .onboarding import doctor as _doctor
+from .onboarding import guide as _guide
 from .policy import policy_app as _policy_app
 from .schedule import schedule_app as _schedule_app
 

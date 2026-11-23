@@ -33,9 +33,7 @@ def test_evaluate_explicit_policy_and_default_deny(local_data, tmp_path):
         json.dumps(
             {
                 "default_decision": "deny",
-                "rules": [
-                    {"action": "read", "decision": "ask", "path": str(tmp_path)}
-                ],
+                "rules": [{"action": "read", "decision": "ask", "path": str(tmp_path)}],
             }
         ),
         encoding="utf-8",
@@ -66,11 +64,7 @@ def test_persistent_approval_is_explicit_scoped_and_one_shot(local_data, tmp_pat
     policy_path = tmp_path / "policy.json"
     policy_path.write_text(
         json.dumps(
-            {
-                "rules": [
-                    {"action": "read", "decision": "ask", "path": str(tmp_path)}
-                ]
-            }
+            {"rules": [{"action": "read", "decision": "ask", "path": str(tmp_path)}]}
         ),
         encoding="utf-8",
     )
@@ -96,10 +90,11 @@ def test_persistent_approval_is_explicit_scoped_and_one_shot(local_data, tmp_pat
         invoke(["consume", request_id, "read", "--path", str(target), "--json"]).stdout
     )
     assert consumed["consumed"] is True
-    assert json.loads(invoke(["show", request_id, "--json"]).stdout)["status"] == "consumed"
-    second = invoke(
-        ["consume", request_id, "read", "--path", str(target), "--json"], 2
+    assert (
+        json.loads(invoke(["show", request_id, "--json"]).stdout)["status"]
+        == "consumed"
     )
+    second = invoke(["consume", request_id, "read", "--path", str(target), "--json"], 2)
     assert json.loads(second.stderr)["error"]["type"] == "ApprovalStateError"
 
     manager = PersistentApprovalManager(

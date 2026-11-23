@@ -161,9 +161,7 @@ class SubagentRegistry:
         raise ValueError(f"non-finite JSON number: {value}")
 
     @staticmethod
-    def _state_keys(
-        value: Any, expected: set[str], *, where: str
-    ) -> dict[str, Any]:
+    def _state_keys(value: Any, expected: set[str], *, where: str) -> dict[str, Any]:
         if not isinstance(value, dict) or set(value) != expected:
             raise SubagentStateError(f"invalid fields for {where}")
         return value
@@ -209,9 +207,7 @@ class SubagentRegistry:
 
     @classmethod
     def _error_result(cls, error: Exception) -> dict[str, str]:
-        return cls._json_safe(
-            {"error": str(error), "type": type(error).__name__}
-        )
+        return cls._json_safe({"error": str(error), "type": type(error).__name__})
 
     def _persistent_result(self, value: Any) -> Any:
         if self._state_path is None:
@@ -225,11 +221,7 @@ class SubagentRegistry:
             data, {"schema_version", "agents"}, where="registry state"
         )
         version = state["schema_version"]
-        if (
-            isinstance(version, bool)
-            or not isinstance(version, int)
-            or version != 1
-        ):
+        if isinstance(version, bool) or not isinstance(version, int) or version != 1:
             raise SubagentStateError("unsupported subagent state schema_version")
         raw_agents = state["agents"]
         if not isinstance(raw_agents, list) or not raw_agents:
@@ -291,9 +283,7 @@ class SubagentRegistry:
             finished_at = (
                 None
                 if raw_finished is None
-                else self._state_timestamp(
-                    raw_finished, where=f"{name}.finished_at"
-                )
+                else self._state_timestamp(raw_finished, where=f"{name}.finished_at")
             )
             cancelled = item["cancel_requested"]
             if not isinstance(cancelled, bool):
@@ -315,9 +305,7 @@ class SubagentRegistry:
                     },
                     where=f"{name}.message",
                 )
-                message_id = self._state_text(
-                    message["id"], where=f"{name}.message.id"
-                )
+                message_id = self._state_text(message["id"], where=f"{name}.message.id")
                 if message_id in message_ids:
                     raise SubagentStateError(f"duplicate message id: {message_id}")
                 message_ids.add(message_id)
@@ -416,9 +404,10 @@ class SubagentRegistry:
         else:
             if not stat.S_ISREG(mode):
                 raise SubagentStateError("subagent state must be a regular file")
-        payload = json.dumps(
-            self._snapshot(), ensure_ascii=False, indent=2, allow_nan=False
-        ) + "\n"
+        payload = (
+            json.dumps(self._snapshot(), ensure_ascii=False, indent=2, allow_nan=False)
+            + "\n"
+        )
         descriptor, temporary_name = tempfile.mkstemp(
             dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
         )

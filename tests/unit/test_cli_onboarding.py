@@ -68,7 +68,12 @@ def test_agents_registry_persists_across_cli_processes(tmp_path, monkeypatch):
     monkeypatch.setattr(agents, "data_dir", lambda: tmp_path)
     runner = CliRunner()
     assert runner.invoke(app, ["agents", "create", "worker", "--json"]).exit_code == 0
-    assert runner.invoke(app, ["agents", "send", "worker", "--message", "persisted", "--json"]).exit_code == 0
+    assert (
+        runner.invoke(
+            app, ["agents", "send", "worker", "--message", "persisted", "--json"]
+        ).exit_code
+        == 0
+    )
     messages = runner.invoke(app, ["agents", "messages", "worker", "--json"])
     assert messages.exit_code == 0
     assert json.loads(messages.output)[0]["content"] == "persisted"
@@ -129,7 +134,15 @@ def test_agents_llm_requires_explicit_configuration(tmp_path, monkeypatch):
     monkeypatch.delenv("SANDBOXLAB_LLM_MODEL", raising=False)
     result = CliRunner().invoke(
         app,
-        ["agents", "run", "missing-config-worker", "--message", "Hello", "--llm", "--json"],
+        [
+            "agents",
+            "run",
+            "missing-config-worker",
+            "--message",
+            "Hello",
+            "--llm",
+            "--json",
+        ],
     )
     assert result.exit_code == 4
     assert "endpoint" in result.output.lower()

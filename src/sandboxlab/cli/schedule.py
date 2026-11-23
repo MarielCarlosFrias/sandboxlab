@@ -48,7 +48,13 @@ def _emit(value: Any, json_output: bool) -> None:
                 typer.echo(
                     "  ".join(
                         f"{key}={item[key]}"
-                        for key in ("id", "task_id", "status", "title", "scheduledAtLocal")
+                        for key in (
+                            "id",
+                            "task_id",
+                            "status",
+                            "title",
+                            "scheduledAtLocal",
+                        )
                         if key in item
                     )
                 )
@@ -74,7 +80,11 @@ def _fail(
                 {
                     "error": {
                         "type": error_type
-                        or (type(exc).__name__ if isinstance(exc, Exception) else "CLIError"),
+                        or (
+                            type(exc).__name__
+                            if isinstance(exc, Exception)
+                            else "CLIError"
+                        ),
                         "message": str(exc),
                         "exit_code": code,
                     }
@@ -102,7 +112,7 @@ def _registry() -> SubagentRegistry:
     # O estado explícito permite que agents create e schedule run-once sejam
     # invocações independentes sem perder o destinatário registado.
     agents_dir = _data_path("agents")
-    return SubagentRegistry(agents_dir, state_path=agents_dir / "state.json")
+    return SubagentRegistry(agents_dir, state_path=agents_dir / "registry.json")
 
 
 def _service(*, scheduler: Scheduler | None = None, agent: str | None = None):
@@ -164,7 +174,9 @@ def create(
     target: str = typer.Option(
         "this_session", "--target", help="this_session | new_once | new."
     ),
-    title_option: str | None = typer.Option(None, "--title", help="Título (alternativa)."),
+    title_option: str | None = typer.Option(
+        None, "--title", help="Título (alternativa)."
+    ),
     prompt_option: str | None = typer.Option(
         None, "--prompt", "-p", help="Prompt (alternativa ao argumento)."
     ),
@@ -174,11 +186,15 @@ def create(
     try:
         if title_option is not None:
             if title is not None:
-                raise ScheduleError("Indica o título como argumento ou --title, não ambos")
+                raise ScheduleError(
+                    "Indica o título como argumento ou --title, não ambos"
+                )
             title = title_option
         if prompt_option is not None:
             if prompt is not None:
-                raise ScheduleError("Indica o prompt como argumento ou --prompt, não ambos")
+                raise ScheduleError(
+                    "Indica o prompt como argumento ou --prompt, não ambos"
+                )
             prompt = prompt_option
         if title is None or prompt is None:
             raise ScheduleError("Título e prompt são obrigatórios")
@@ -194,7 +210,9 @@ def create(
 
 @schedule_app.command("list")
 def list_tasks(
-    active: bool = typer.Option(False, "--active", help="Mostrar apenas tarefas ativas."),
+    active: bool = typer.Option(
+        False, "--active", help="Mostrar apenas tarefas ativas."
+    ),
     json_output: bool = typer.Option(False, "--json", help="Saída apenas em JSON."),
 ) -> None:
     """Lista tarefas persistidas, incluindo pausadas e terminadas por omissão."""
@@ -216,7 +234,12 @@ def pause(
     try:
         task = _scheduler().pause(task_id)
     except ScheduleNotFoundError as exc:
-        _fail(f"Tarefa '{task_id}' não encontrada", code=2, json_output=json_output, error_type=type(exc).__name__)
+        _fail(
+            f"Tarefa '{task_id}' não encontrada",
+            code=2,
+            json_output=json_output,
+            error_type=type(exc).__name__,
+        )
     except (ScheduleError, ValueError) as exc:
         _fail(exc, code=2, json_output=json_output)
     except (OSError, sqlite3.Error) as exc:
@@ -233,7 +256,12 @@ def resume(
     try:
         task = _scheduler().resume(task_id)
     except ScheduleNotFoundError as exc:
-        _fail(f"Tarefa '{task_id}' não encontrada", code=2, json_output=json_output, error_type=type(exc).__name__)
+        _fail(
+            f"Tarefa '{task_id}' não encontrada",
+            code=2,
+            json_output=json_output,
+            error_type=type(exc).__name__,
+        )
     except (ScheduleError, ValueError) as exc:
         _fail(exc, code=2, json_output=json_output)
     except (OSError, sqlite3.Error) as exc:
@@ -250,7 +278,12 @@ def delete(
     try:
         _scheduler().delete(task_id)
     except ScheduleNotFoundError as exc:
-        _fail(f"Tarefa '{task_id}' não encontrada", code=2, json_output=json_output, error_type=type(exc).__name__)
+        _fail(
+            f"Tarefa '{task_id}' não encontrada",
+            code=2,
+            json_output=json_output,
+            error_type=type(exc).__name__,
+        )
     except (ScheduleError, ValueError) as exc:
         _fail(exc, code=2, json_output=json_output)
     except (OSError, sqlite3.Error) as exc:
@@ -260,14 +293,15 @@ def delete(
 
 @schedule_app.command("poll")
 def poll(
-    now: str | None = typer.Option(None, "--now", help="Instante ISO 8601 (para automação/testes)."),
+    now: str | None = typer.Option(
+        None, "--now", help="Instante ISO 8601 (para automação/testes)."
+    ),
     json_output: bool = typer.Option(False, "--json", help="Saída apenas em JSON."),
 ) -> None:
     """Mostra ocorrências devidas sem executar handlers nem fazer acknowledge."""
     try:
         occurrences = [
-            _occurrence_dict(item)
-            for item in _scheduler().poll(now=_parse_now(now))
+            _occurrence_dict(item) for item in _scheduler().poll(now=_parse_now(now))
         ]
     except (ScheduleError, ValueError) as exc:
         _fail(exc, code=2, json_output=json_output)
