@@ -1,5 +1,6 @@
 """Scheduler, goals and agents through the authenticated REST API."""
 
+import sqlite3
 import time
 
 from fastapi.testclient import TestClient
@@ -9,17 +10,25 @@ from sandboxlab.core.goals import GoalStore
 from sandboxlab.core.jobs import JobStore
 from sandboxlab.core.scheduler import Scheduler
 from sandboxlab.core.subagents import SubagentRegistry
+from sandboxlab.core.transactional_delivery import TransactionalSchedulerService
 
 
-def _client(tmp_path, scheduler_handlers=None, agent_registry=None):
+def _client(tmp_path, scheduler_handlers=None, agent_registry=None, transactional=False):
     api_app.token_path = lambda: tmp_path / "api_token"
     runner = api_app.JobRunner(JobStore(tmp_path / "jobs.db"))
+    schedule = Scheduler(tmp_path / "schedule.db")
+    service = (
+        TransactionalSchedulerService(schedule, handlers=scheduler_handlers)
+        if transactional
+        else None
+    )
     app = api_app.create_app(
         job_runner=runner,
-        scheduler=Scheduler(tmp_path / "schedule.db"),
+        scheduler=schedule,
+        scheduler_service=service,
         goal_store=GoalStore(tmp_path / "goals.db"),
         agent_registry=agent_registry or SubagentRegistry(tmp_path / "agents"),
-        scheduler_handlers=scheduler_handlers,
+        scheduler_handlers=None if service else scheduler_handlers,
     )
     client = TestClient(app)
     client.__enter__()
@@ -95,6 +104,40 @@ def test_scheduler_service_run_once_history_and_lifecycle(tmp_path):
         is False
     )
     client.close()
+
+
+def test_transactional_scheduler_service_api_commits_once(tmp_path):
+    def handler(connection, context):
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS delivery_effects (idempotency_key TEXT PRIMARY KEY)"
+        )
+        connection.execute(
+            "INSERT INTO delivery_effects (idempotency_key) VALUES (?)",
+            (context.idempotency_key,),
+        )
+        return {"committed": True}
+
+    client = _client(tmp_path, {"this_session": handler}, transactional=True)
+    headers = _headers(tmp_path)
+    created = client.post(
+        "/schedule",
+        json={
+            "title": "transactional",
+            "prompt": "work",
+            "rrule": "DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY;COUNT=1",
+            "target": "this_session",
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201
+    result = client.post("/schedule/service/run-once", headers=headers)
+    assert result.status_code == 200
+    assert result.json()[0]["status"] == "succeeded"
+    assert client.post("/schedule/service/run-once", headers=headers).json() == []
+    client.close()
+
+    with sqlite3.connect(tmp_path / "schedule.db") as connection:
+        assert connection.execute("SELECT COUNT(*) FROM delivery_effects").fetchone()[0] == 1
 
 
 def test_goals_rounds_block_and_resume(tmp_path):

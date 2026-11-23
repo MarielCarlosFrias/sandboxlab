@@ -47,7 +47,11 @@ BYHOUR/BYMINUTE/BYSECOND/BYDAY/BYMONTHDAY/BYWEEKNO/BYYEARDAY/BYSETPOS. Hora
 local é preservada, horas inexistentes são ignoradas e a primeira ocorrência de
 uma hora repetida é usada. `SchedulerService` adiciona `run_once` e uma thread
 opt-in com handlers explícitos, retries/backoff, idempotency key e dead-letter.
-A entrega é at-least-once; não se promete exactly-once após crash. Os endpoints
+A entrega padrão é at-least-once; não se promete exactly-once após crash.
+`TransactionalSchedulerService` suporta exactly-once apenas para handlers que
+aceitam `(sqlite3.Connection, DeliveryContext)` e fazem todos os efeitos na
+mesma transação SQLite: efeitos, resultado e ack fazem commit juntos. Efeitos
+externos continuam fora dessa garantia e usam idempotency key. Os endpoints
 `/schedule/service`, `start`, `stop`, `run-once` e `/schedule/deliveries`
 expoem o serviço sem o iniciar automaticamente.
 
