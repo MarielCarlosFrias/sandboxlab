@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import shutil
 import time
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
@@ -72,10 +73,21 @@ class AgentCreateRequest(BaseModel):
     name: str
     description: str
     parent: str = "lead"
+    llm: bool = False
+    system_prompt: str | None = None
+    approval_id: str | None = None
 
 
 class AgentMessageRequest(BaseModel):
     content: str = Field(min_length=1)
+    approval_id: str | None = None
+
+
+class SystemBenchmarkRequest(BaseModel):
+    samples: int = Field(default=1, ge=1, le=5)
+    warmup: int = Field(default=0, ge=0, le=3)
+    include_vm: bool = False
+    include_warm_pool: bool = False
 
 
 class ApprovalCreateRequest(PolicyEvaluationRequest):
@@ -338,6 +350,76 @@ def create_app(
             for event in delivery_service.audit(key)
         ]
 
+    @app.get("/policy/audit", dependencies=[Depends(auth)])
+    def policy_audit() -> list[dict]:
+        return [
+            {
+                "sequence": event.sequence,
+                "timestamp": event.timestamp,
+                "event": event.event,
+                "request_id": event.request_id,
+                "action": event.action,
+                "path": event.path,
+                "host": event.host,
+                "port": event.port,
+                "reason": event.reason,
+                "previous_hash": event.previous_hash,
+                "hash": event.hash,
+            }
+            for event in approvals.audit_log
+        ]
+
+    @app.get("/system/doctor", dependencies=[Depends(auth)])
+    def system_doctor() -> dict:
+        from ..backends.qemu_vm import image_dir
+        from ..probe import get_capabilities
+        from ..vm.signing import MinisignUnavailableError, minisign_executable
+
+        caps = get_capabilities(refresh=True)
+        image = image_dir(caps)
+        try:
+            minisign = minisign_executable()
+        except MinisignUnavailableError:
+            minisign = None
+        cached = Path.home() / ".cache/sandboxlab/podman/root/usr/bin/podman"
+        podman = shutil.which("podman") or (str(cached) if cached.is_file() else None)
+        return {
+            **caps.model_dump(mode="json"),
+            "isolation_level": caps.isolation_level(),
+            "vm_ready": image is not None and caps.vm_accel in ("kvm", "whpx"),
+            "vm_image": str(image) if image else None,
+            "minisign": minisign,
+            "podman": podman,
+            "data_dir": str(data_dir()),
+        }
+
+    @app.post("/system/selftest", dependencies=[Depends(auth)])
+    def system_selftest() -> dict:
+        from ..probe import get_capabilities
+        from ..vm.selftest import run_selftest
+
+        result = run_selftest(get_capabilities(refresh=True))
+        return {"ok": result.ok, "boot_ms": result.boot_ms, "lines": result.lines}
+
+    @app.post("/system/benchmark", dependencies=[Depends(auth)])
+    def system_benchmark(body: SystemBenchmarkRequest) -> dict:
+        from ..core.benchmark import benchmark_vm_boot, benchmark_vm_warm_acquire
+        from ..probe import get_capabilities
+
+        if not body.include_vm and not body.include_warm_pool:
+            raise HTTPException(400, "Escolha include_vm e/ou include_warm_pool")
+        caps = get_capabilities(refresh=True)
+        results = {}
+        if body.include_vm:
+            results["vm_boot"] = benchmark_vm_boot(
+                samples=body.samples, warmup=body.warmup, capabilities=caps
+            )
+        if body.include_warm_pool:
+            results["vm_warm_acquire"] = benchmark_vm_warm_acquire(
+                samples=body.samples, warmup=body.warmup, capabilities=caps
+            )
+        return results
+
     @app.post("/schedule", status_code=201, dependencies=[Depends(auth)])
     def create_schedule(body: ScheduleCreateRequest) -> dict:
         try:
@@ -478,14 +560,30 @@ def create_app(
     @app.post("/agents", status_code=201, dependencies=[Depends(auth)])
     def create_agent(body: AgentCreateRequest) -> dict:
         try:
-            return agent_projection(agents.create(**body.model_dump()))
+            from ..core.llm_worker import LLMWorker
+
+            worker = (
+                LLMWorker().as_worker(
+                    system_prompt=body.system_prompt, approval_id=body.approval_id
+                )
+                if body.llm
+                else None
+            )
+            values = body.model_dump(
+                exclude={"llm", "system_prompt", "approval_id"}
+            )
+            return agent_projection(agents.create(**values, worker=worker))
         except (SubagentError, ValueError) as exc:
             raise HTTPException(400, str(exc)) from exc
 
     @app.post("/agents/{name:path}/messages", dependencies=[Depends(auth)])
     def message_agent(name: str, body: AgentMessageRequest) -> dict:
         try:
-            return {"message_id": agents.send_message(name, body.content)}
+            return {
+                "message_id": agents.send_message(
+                    name, body.content, approval_id=body.approval_id
+                )
+            }
         except SubagentNotFoundError as exc:
             raise HTTPException(404, "Subagente não encontrado.") from exc
 
