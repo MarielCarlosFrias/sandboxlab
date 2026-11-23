@@ -84,11 +84,14 @@ def test_policy_json_evaluation_and_explicit_run_once(tmp_path):
     assert evaluated.status_code == 200
     assert evaluated.json()["decision"] == "deny"
 
-    assert client.post(
-        "/agents",
-        json={"name": "worker", "description": "worker"},
-        headers=headers,
-    ).status_code == 201
+    assert (
+        client.post(
+            "/agents",
+            json={"name": "worker", "description": "worker"},
+            headers=headers,
+        ).status_code
+        == 201
+    )
     task = client.post(
         "/schedule",
         json={
@@ -122,7 +125,12 @@ def test_policy_audit_and_llm_worker_creation(tmp_path, monkeypatch):
         headers=headers,
     )
     request_id = created.json()["id"]
-    assert client.post(f"/policy/approvals/{request_id}/approve", headers=headers).status_code == 200
+    assert (
+        client.post(
+            f"/policy/approvals/{request_id}/approve", headers=headers
+        ).status_code
+        == 200
+    )
     audit = client.get("/policy/audit", headers=headers)
     assert audit.status_code == 200
     assert any(event["event"] == "approved" for event in audit.json())

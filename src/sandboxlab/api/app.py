@@ -221,7 +221,11 @@ def create_app(
 
     @app.post("/policy/evaluate", dependencies=[Depends(auth)])
     def evaluate_policy(body: PolicyEvaluationRequest) -> dict:
-        policy = Policy.from_dict(body.policy) if body.policy is not None else approvals.policy
+        policy = (
+            Policy.from_dict(body.policy)
+            if body.policy is not None
+            else approvals.policy
+        )
         decision = policy.evaluate(
             body.action, path=body.path, host=body.host, port=body.port
         )
@@ -600,9 +604,7 @@ def create_app(
                 if body.llm
                 else None
             )
-            values = body.model_dump(
-                exclude={"llm", "system_prompt", "approval_id"}
-            )
+            values = body.model_dump(exclude={"llm", "system_prompt", "approval_id"})
             return agent_projection(agents.create(**values, worker=worker))
         except (SubagentError, ValueError) as exc:
             raise HTTPException(400, str(exc)) from exc

@@ -203,6 +203,14 @@ _TRACE_ERROR_RE = re.compile(r"^(-?\d+)\s+([A-Z][A-Z0-9_]+)\b")
 _TRACE_INT_RE = re.compile(r"^-?\d+(?:\s+|$)")
 
 
+_TRACE_BOUNDARY_RE = re.compile(r"\)\s+=\s+")
+
+
+def _trace_result_boundary(rest: str) -> re.Match[str] | None:
+    matches = list(_TRACE_BOUNDARY_RE.finditer(rest))
+    return matches[-1] if matches else None
+
+
 def _trace_pid_and_body(line: str) -> tuple[int | None, str]:
     match = _TRACE_PID_RE.match(line)
     if match:
@@ -276,9 +284,9 @@ def parse_syscall_trace(
                 args = rest[: -len("<unfinished ...>")].rstrip()
                 pending[(pid, name)] = args
                 continue
-            boundary = rest.rfind(") = ")
-            if boundary >= 0:
-                add(pid, name, rest[:boundary], rest[boundary + 4 :])
+            boundary = _trace_result_boundary(rest)
+            if boundary is not None:
+                add(pid, name, rest[: boundary.start()], rest[boundary.end() :])
             continue
 
         resumed = _TRACE_RESUMED_RE.match(body)
@@ -286,14 +294,18 @@ def parse_syscall_trace(
             continue
         name = resumed.group(1)
         rest = resumed.group(2)
-        boundary = rest.rfind(") = ")
-        if boundary < 0:
+        boundary = _trace_result_boundary(rest)
+        if boundary is None:
             continue
         initial = pending.pop((pid, name), None)
-        args = rest[:boundary] if initial is None else initial + rest[:boundary]
+        args = (
+            rest[: boundary.start()]
+            if initial is None
+            else initial + rest[: boundary.start()]
+        )
         if initial is None:
             args = "<resumed>" + args
-        add(pid, name, args, rest[boundary + 4 :])
+        add(pid, name, args, rest[boundary.end() :])
 
     # A killed process can leave a syscall unfinished forever. Keep the
     # observed attempt instead of silently dropping it; its result is unknown.

@@ -36,6 +36,18 @@ def test_parse_full_trace_aggregates_by_name_and_errno():
     assert by_group[("exit_group", None)].result == "?"
 
 
+def test_parse_full_trace_accepts_strace_alignment_spaces():
+    text = (
+        "269031 write(3, \"ok\", 2) = 2\n"
+        "269031 exit_group(0)                    = ?\n"
+        "269031 exit(0) = 0\n"
+    )
+    records, truncated = parse_syscall_trace(text)
+    names = {record.name for record in records}
+    assert names & {"exit", "exit_group"}
+    assert not truncated
+
+
 def test_parse_full_trace_joins_resumed_and_retains_unfinished():
     text = """
 [pid 200] read(3, "abc", 5 <unfinished ...>
