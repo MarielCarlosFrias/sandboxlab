@@ -83,6 +83,11 @@ host.
 - Probe inicial: `platform=linux`, `podman=false` global, `wsl2=false`,
   `whpx=false`. Podman rootless local foi depois validado com contentor real
   sem rede/capabilities. Windows/WSL/WHPX continua não validado.
+- Adaptador LLM real OpenAI-compatible com política e testes HTTP locais;
+  nenhum fornecedor externo foi contactado. Entrega transacional exactly-once
+  disponível apenas para efeitos na mesma transação SQLite.
+- Workflow CI multi-plataforma e script local reproduzível; sem remote Git
+  configurado, portanto sem alegação de execução remota.
 - `minisign 0.12` real instalado em cache local; `.deb` validado por SHA-256.
   Assinatura/verificação real e rejeição de adulteração passaram. O executável
   pode ser escolhido com `SANDBOXLAB_MINISIGN`.
