@@ -71,14 +71,13 @@ negativos, documentação e evidência real no ambiente aplicável.
    CSP, eventos/logs, cancelamento, uploads/downloads com SHA-256 e ligação
    artefacto↔execução↔relatório. Evidência: 35 testes artefactos, 16 Web, 1
    montagem e packaging wheel/sdist/PyInstaller.
-10. **Revisão final — CONCLUÍDA:** 561 testes passados e 6 skips na suite
-    global, Ruff/formatter limpos, selftest frio 12/12, warm-pool e minisign
-    reais. `vm_warm_acquire` mediu p95 abaixo de 0,03 ms; o boot frio continua
-    acima de 1500 ms e a contenção do host degradou outras amostras. Podman e
-    Windows/WSL/WHPX permanecem explicitamente não validados por indisponibilidade.
-    Podman rootless local foi validado com contentor real sem rede/capabilities;
-    Windows/WSL/WHPX continua não validado por ausência de host. Não se declara
-    CI remoto.
+10. **Revisão final — CONCLUÍDA:** 605 testes passados e 5 skips na pipeline
+    local completa, Ruff/formatter limpos, wheel/sdist e selftest frio 12/12.
+    `vm_boot.p95=392,1 ms` e `vm_warm_acquire.p95<0,03 ms`. Podman rootless
+    local validado; adaptador LLM real com testes HTTP locais e entrega
+    transacional exactly-once para handlers compatíveis. Workflow CI preparado
+    e executado localmente. Windows/WSL/WHPX e CI remoto continuam sem
+    evidência por não existir host/remote configurado.
 
 ## Baseline
 

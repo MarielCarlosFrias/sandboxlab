@@ -76,7 +76,8 @@ host.
 
 ## Limites verificados nesta máquina
 
-- Suite global: **561 testes passados e 6 skips** após as integrações.
+- Pipeline local completa: **605 testes passados e 5 skips**, wheel e sdist
+  construídos com sucesso.
 - Kernel minimalista: selftest 12/12, Python/bundle reais, memória de pico
   observada cerca de 80 MB.
 - Benchmark VM: `p95=1836,8 ms`; a meta de 1500 ms continua pendente.
@@ -91,8 +92,7 @@ host.
 - `minisign 0.12` real instalado em cache local; `.deb` validado por SHA-256.
   Assinatura/verificação real e rejeição de adulteração passaram. O executável
   pode ser escolhido com `SANDBOXLAB_MINISIGN`.
-- Warm-pool real opt-in: `vm_warm_acquire.p95=0,025 ms`, `pool_boot_ms=1782`;
-  repetições também ficaram abaixo de 0,03 ms. Benchmark frio oficial posterior:
-  `vm_boot.p95=392,1 ms`, com todas as métricas do benchmark dentro das metas.
+- Warm-pool real opt-in: `vm_warm_acquire.p95=0,025 ms`; benchmark frio
+  oficial `vm_boot.p95=392,1 ms`, com todas as métricas dentro das metas.
   O guest usa época sintética por `sandboxlab_no_rtc=1`; o host mantém os
   timestamps dos relatórios.
