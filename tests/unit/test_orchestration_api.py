@@ -13,7 +13,9 @@ from sandboxlab.core.subagents import SubagentRegistry
 from sandboxlab.core.transactional_delivery import TransactionalSchedulerService
 
 
-def _client(tmp_path, scheduler_handlers=None, agent_registry=None, transactional=False):
+def _client(
+    tmp_path, scheduler_handlers=None, agent_registry=None, transactional=False
+):
     api_app.token_path = lambda: tmp_path / "api_token"
     runner = api_app.JobRunner(JobStore(tmp_path / "jobs.db"))
     schedule = Scheduler(tmp_path / "schedule.db")
@@ -137,7 +139,10 @@ def test_transactional_scheduler_service_api_commits_once(tmp_path):
     client.close()
 
     with sqlite3.connect(tmp_path / "schedule.db") as connection:
-        assert connection.execute("SELECT COUNT(*) FROM delivery_effects").fetchone()[0] == 1
+        assert (
+            connection.execute("SELECT COUNT(*) FROM delivery_effects").fetchone()[0]
+            == 1
+        )
 
 
 def test_goals_rounds_block_and_resume(tmp_path):

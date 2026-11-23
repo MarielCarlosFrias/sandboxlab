@@ -54,7 +54,9 @@ def test_real_podman_rootless_no_network_or_capabilities():
         {
             "CONTAINERS_STORAGE_CONF": str(storage / "storage.conf"),
             "CONTAINERS_CONF": str(storage / "containers.conf"),
-            "PATH": str(storage / "root/usr/bin") + os.pathsep + environment.get("PATH", ""),
+            "PATH": str(storage / "root/usr/bin")
+            + os.pathsep
+            + environment.get("PATH", ""),
             "TMPDIR": str(storage / "tmp"),
             "XDG_RUNTIME_DIR": str(storage / "runtime"),
             "HOME": str(storage / "home"),
