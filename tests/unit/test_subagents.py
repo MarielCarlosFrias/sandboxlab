@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 
 import pytest
@@ -11,6 +12,7 @@ from sandboxlab.core.subagents import (
     SubagentError,
     SubagentNotFoundError,
     SubagentRegistry,
+    SubagentStateError,
 )
 from sandboxlab.policy import (
     Action,
@@ -379,3 +381,190 @@ def test_running_worker_observes_cancel_event_and_reaches_final_state(tmp_path):
     assert row.status is AgentStatus.INACTIVE
     assert row.finished_at is not None
     assert "worker" not in registry._threads
+
+
+def test_persistent_create_send_and_reopen_recovers_running(tmp_path):
+    state_path = tmp_path / "registry-state.json"
+    registry = SubagentRegistry(tmp_path, state_path=state_path)
+    created = registry.create("worker", "persistent worker")
+    first_id = registry.send_message("worker", "first message")
+    reply_id = registry.send_message("lead", "reply", sender="worker")
+    registry.mark("worker", AgentStatus.RUNNING)
+
+    restored = SubagentRegistry(tmp_path, state_path=state_path)
+
+    worker = restored.get("worker")
+    assert worker.name == created.name
+    assert worker.description == created.description
+    assert worker.cwd == created.cwd
+    assert worker.status is AgentStatus.INACTIVE
+    assert worker.result is None
+    assert worker.finished_at is None
+    assert restored._workers == {}
+    assert restored._threads == {}
+    assert [message.id for message in restored.messages("worker")] == [first_id]
+    assert restored.messages("worker")[0].content == "first message"
+    assert restored.messages("lead")[0].id == reply_id
+    assert restored.messages("lead")[0].sender == "worker"
+
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert state["schema_version"] == 1
+    persisted = {row["name"]: row for row in state["agents"]}
+    assert persisted["worker"]["status"] == "inactive"
+    assert persisted["worker"]["cwd"] == str(created.cwd)
+    assert persisted["worker"]["messages"][0]["delivered"] is False
+
+
+def test_persistent_results_and_worker_errors_are_json_safe(tmp_path):
+    state_path = tmp_path / "registry-state.json"
+    registry = SubagentRegistry(tmp_path, state_path=state_path)
+    started = [threading.Event(), threading.Event()]
+    release = threading.Event()
+
+    def succeed(agent):
+        started[0].set()
+        release.wait(timeout=2)
+        return {"answer": 42, "items": [True, None, 1.5]}
+
+    def fail(agent):
+        started[1].set()
+        release.wait(timeout=2)
+        raise RuntimeError("worker failed")
+
+    registry.create("success", "success", worker=succeed)
+    registry.create("failure", "failure", worker=fail)
+    registry.send_message("success", "start")
+    registry.send_message("failure", "start")
+    assert all(event.wait(timeout=1) for event in started)
+    threads = [registry._threads["success"], registry._threads["failure"]]
+    release.set()
+    for thread in threads:
+        thread.join(timeout=2)
+        assert not thread.is_alive()
+
+    assert registry.get("success").result == {
+        "answer": 42,
+        "items": [True, None, 1.5],
+    }
+    assert registry.get("failure").result == {
+        "error": "worker failed",
+        "type": "RuntimeError",
+    }
+
+    restored = SubagentRegistry(tmp_path, state_path=state_path)
+    assert restored.get("success").result == registry.get("success").result
+    assert restored.get("failure").result == registry.get("failure").result
+    previous = restored.get("success").result
+    with pytest.raises(TypeError, match="non-JSON"):
+        restored.complete("success", {"unsafe": object()})
+    with pytest.raises(TypeError, match="non-finite"):
+        restored.complete("success", float("nan"))
+    assert restored.get("success").result == previous
+    json.dumps(
+        json.loads(state_path.read_text(encoding="utf-8")), allow_nan=False
+    )
+
+
+def test_persistent_cancellation_survives_restart(tmp_path):
+    state_path = tmp_path / "registry-state.json"
+    registry = SubagentRegistry(tmp_path, state_path=state_path)
+    registry.create("worker", "worker", worker=lambda agent: "not restored")
+    registry.create("nested", "nested", parent="worker")
+    registry.mark("worker", AgentStatus.RUNNING)
+    registry.mark("worker/nested", AgentStatus.RUNNING)
+
+    assert registry.cancel("worker", recursive=True) == [
+        "worker",
+        "worker/nested",
+    ]
+    restored = SubagentRegistry(tmp_path, state_path=state_path)
+
+    for name in ("worker", "worker/nested"):
+        row = restored.get(name)
+        assert row.status is AgentStatus.INACTIVE
+        assert row.cancel_event.is_set()
+    assert restored._workers == {}
+    assert restored._threads == {}
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    persisted = {row["name"]: row for row in state["agents"]}
+    assert persisted["worker"]["cancel_requested"] is True
+    assert persisted["worker/nested"]["cancel_requested"] is True
+
+
+def test_persistent_worker_new_round_replaces_result_and_keeps_messages(tmp_path):
+    state_path = tmp_path / "registry-state.json"
+    registry = SubagentRegistry(tmp_path, state_path=state_path)
+    started = [threading.Event(), threading.Event()]
+    release = [threading.Event(), threading.Event()]
+    calls = []
+
+    def worker(agent):
+        round_number = len(calls)
+        calls.append(agent.messages[-1].content)
+        started[round_number].set()
+        release[round_number].wait(timeout=2)
+        return {"round": round_number + 1}
+
+    registry.create("worker", "worker", worker=worker)
+    registry.send_message("worker", "first")
+    assert started[0].wait(timeout=1)
+    first_thread = registry._threads["worker"]
+    release[0].set()
+    first_thread.join(timeout=2)
+    assert registry.get("worker").result == {"round": 1}
+
+    registry.send_message("worker", "second")
+    assert started[1].wait(timeout=1)
+    second_thread = registry._threads["worker"]
+    assert second_thread is not first_thread
+    release[1].set()
+    second_thread.join(timeout=2)
+
+    restored = SubagentRegistry(tmp_path, state_path=state_path)
+    row = restored.get("worker")
+    assert calls == ["first", "second"]
+    assert row.result == {"round": 2}
+    assert row.status is AgentStatus.INACTIVE
+    assert [message.content for message in row.messages] == ["first", "second"]
+    assert not row.cancel_event.is_set()
+    assert restored._workers == {}
+
+
+@pytest.mark.parametrize(
+    "raw_state",
+    [
+        "{not json",
+        "[]",
+        '{"schema_version": 2, "agents": []}',
+        '{"schema_version": 1.0, "agents": []}',
+        '{"schema_version": 1, "agents": []}',
+        '{"schema_version": 1, "agents": {}, "extra": true}',
+    ],
+)
+def test_invalid_persistent_state_is_fail_closed(tmp_path, raw_state):
+    state_path = tmp_path / "registry-state.json"
+    state_path.write_text(raw_state, encoding="utf-8")
+
+    with pytest.raises(SubagentStateError):
+        SubagentRegistry(tmp_path, state_path=state_path)
+
+    assert state_path.read_text(encoding="utf-8") == raw_state
+
+
+def test_persistent_state_rejects_bad_agent_and_symlinks(tmp_path):
+    state_path = tmp_path / "registry-state.json"
+    registry = SubagentRegistry(tmp_path, state_path=state_path)
+    registry.create("worker", "worker")
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    worker = next(row for row in state["agents"] if row["name"] == "worker")
+    worker["cwd"] = "relative/path"
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    with pytest.raises(SubagentStateError, match="relative cwd"):
+        SubagentRegistry(tmp_path, state_path=state_path)
+
+    actual_state = tmp_path / "actual-state.json"
+    actual_state.write_text("{}", encoding="utf-8")
+    linked_state = tmp_path / "linked-state.json"
+    linked_state.symlink_to(actual_state)
+    with pytest.raises(PathSecurityError):
+        SubagentRegistry(tmp_path, state_path=linked_state)

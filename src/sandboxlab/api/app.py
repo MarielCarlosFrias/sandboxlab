@@ -164,7 +164,9 @@ def create_app(
     )
     schedule = scheduler or Scheduler(data_dir() / "schedule.db")
     goals = goal_store or GoalStore(data_dir() / "goals.db")
-    agents = agent_registry or SubagentRegistry(data_dir() / "agents")
+    agents = agent_registry or SubagentRegistry(
+        data_dir() / "agents", state_path=data_dir() / "agents/registry.json"
+    )
     delivery_service = scheduler_service or SchedulerService(
         schedule, handlers=scheduler_handlers
     )

@@ -62,6 +62,24 @@ def test_agents_run_without_llm_is_explicitly_not_remote(tmp_path, monkeypatch):
     assert data["agent"]["result"] is None
 
 
+def test_agents_registry_persists_across_cli_processes(tmp_path, monkeypatch):
+    from sandboxlab.cli import agents
+
+    monkeypatch.setattr(agents, "data_dir", lambda: tmp_path)
+    runner = CliRunner()
+    assert runner.invoke(app, ["agents", "create", "worker", "--json"]).exit_code == 0
+    assert runner.invoke(app, ["agents", "send", "worker", "--message", "persisted", "--json"]).exit_code == 0
+    messages = runner.invoke(app, ["agents", "messages", "worker", "--json"])
+    assert messages.exit_code == 0
+    assert json.loads(messages.output)[0]["content"] == "persisted"
+    listed = runner.invoke(app, ["agents", "list", "--json"])
+    assert any(row["name"] == "worker" for row in json.loads(listed.output))
+    assert runner.invoke(app, ["agents", "cancel", "worker", "--json"]).exit_code == 0
+    final = runner.invoke(app, ["agents", "list", "--json"])
+    worker = next(row for row in json.loads(final.output) if row["name"] == "worker")
+    assert worker["cancel_requested"] is True
+
+
 def test_agents_llm_uses_explicit_local_http_server(tmp_path, monkeypatch):
     from sandboxlab.cli import agents
 

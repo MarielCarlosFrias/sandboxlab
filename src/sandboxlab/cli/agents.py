@@ -22,7 +22,9 @@ def _fail(exc: Exception) -> None:
 
 
 def _registry() -> SubagentRegistry:
-    return SubagentRegistry(data_dir() / "agents")
+    return SubagentRegistry(
+        data_dir() / "agents", state_path=data_dir() / "agents/registry.json"
+    )
 
 
 def _safe_result(value):
@@ -60,6 +62,11 @@ def _emit(value, json_output: bool) -> None:
 def _raise_worker_error(row) -> None:
     if isinstance(row.result, BaseException):
         raise row.result
+    if isinstance(row.result, dict) and "error" in row.result:
+        error = row.result["error"]
+        if isinstance(error, dict):
+            raise LLMError(error.get("message", error.get("type", "worker error")))
+        raise LLMError(str(error))
 
 
 def _wait(registry: SubagentRegistry, name: str, timeout_s: float):
