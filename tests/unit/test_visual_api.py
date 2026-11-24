@@ -1,11 +1,13 @@
 """API endpoints backing the advanced visual console."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
 from sandboxlab.api import app as api_app
-from sandboxlab.core.jobs import JobStore
+from sandboxlab.core.jobs import JobStatus, JobStore
+from sandboxlab.core.models import RunRequest
 from sandboxlab.core.subagents import SubagentRegistry
 from sandboxlab.policy import Action, Decision, Policy, PolicyRule
 
@@ -68,6 +70,48 @@ def test_system_benchmark_is_explicit_and_injectable(tmp_path, monkeypatch):
     client.close()
 
 
+def test_mounted_job_logs_and_artifact_routes(tmp_path):
+    store = JobStore(tmp_path / "jobs.db")
+    runner = api_app.JobRunner(store, autostart=False)
+    api_app.token_path = lambda: tmp_path / "api_token"
+    app = api_app.create_app(job_runner=runner)
+    client = TestClient(app)
+    headers = _headers(tmp_path)
+    job = store.create(
+        RunRequest(binary=Path("/fake/program")).model_dump(mode="json"),
+        profile="strict",
+    )
+    store.transition(job.id, JobStatus.RUNNING)
+    store.transition(
+        job.id,
+        JobStatus.SUCCEEDED,
+        report={
+            "run_id": job.id,
+            "output": {"stdout": "visual stdout", "stderr": "visual stderr"},
+        },
+    )
+    detail = client.get(f"/jobs/{job.id}", headers=headers)
+    assert detail.status_code == 200
+    assert detail.json()["request"]["binary"] == "/fake/program"
+    logs = client.get(f"/web/jobs/{job.id}/logs", headers=headers)
+    assert logs.status_code == 200
+    assert logs.json()["stdout"] == "visual stdout"
+    assert logs.json()["stderr"] == "visual stderr"
+
+    uploaded = client.post(
+        f"/web/jobs/{job.id}/artifacts?name=result.txt",
+        content=b"artifact",
+        headers={**headers, "Content-Type": "application/octet-stream"},
+    )
+    assert uploaded.status_code == 201
+    artifact_id = uploaded.json()["id"]
+    assert client.get(f"/web/jobs/{job.id}/artifacts", headers=headers).status_code == 200
+    downloaded = client.get(f"/web/artifacts/{artifact_id}/download", headers=headers)
+    assert downloaded.status_code == 200
+    assert downloaded.content == b"artifact"
+    client.close()
+
+
 def test_policy_json_evaluation_and_explicit_run_once(tmp_path):
     policy = Policy(rules=(PolicyRule(Action.READ, Decision.ASK, path=str(tmp_path)),))
     client = _client(tmp_path, policy)
@@ -84,14 +128,11 @@ def test_policy_json_evaluation_and_explicit_run_once(tmp_path):
     assert evaluated.status_code == 200
     assert evaluated.json()["decision"] == "deny"
 
-    assert (
-        client.post(
-            "/agents",
-            json={"name": "worker", "description": "worker"},
-            headers=headers,
-        ).status_code
-        == 201
-    )
+    assert client.post(
+        "/agents",
+        json={"name": "worker", "description": "worker"},
+        headers=headers,
+    ).status_code == 201
     task = client.post(
         "/schedule",
         json={
@@ -124,13 +165,9 @@ def test_policy_audit_and_llm_worker_creation(tmp_path, monkeypatch):
         json={"action": "read", "path": str(tmp_path / "file.txt")},
         headers=headers,
     )
+    assert created.status_code == 201
     request_id = created.json()["id"]
-    assert (
-        client.post(
-            f"/policy/approvals/{request_id}/approve", headers=headers
-        ).status_code
-        == 200
-    )
+    assert client.post(f"/policy/approvals/{request_id}/approve", headers=headers).status_code == 200
     audit = client.get("/policy/audit", headers=headers)
     assert audit.status_code == 200
     assert any(event["event"] == "approved" for event in audit.json())

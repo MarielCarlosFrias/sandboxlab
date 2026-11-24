@@ -150,15 +150,15 @@ async function selectJob(jobId) {
   $("detail-panel").hidden = false;
   text("job-title", job.request.binary + " — " + job.status);
   $("cancel-job").disabled = !["queued", "running"].includes(job.status);
-  const output = job.report && job.report.output ? job.report.output : {};
-  text("stdout", output.stdout || "");
-  text("stderr", output.stderr || "");
+  const logs = await api("/web/jobs/" + encodeURIComponent(jobId) + "/logs");
+  text("stdout", logs.stdout || "");
+  text("stderr", logs.stderr || "");
   await refreshArtifacts();
 }
 
 async function refreshArtifacts() {
   if (!state.currentJob) return;
-  const artifacts = await api("/jobs/" + encodeURIComponent(state.currentJob.id) + "/artifacts");
+  const artifacts = await api("/web/jobs/" + encodeURIComponent(state.currentJob.id) + "/artifacts");
   const list = $("artifact-list");
   list.replaceChildren();
   for (const artifact of artifacts) {
@@ -169,7 +169,7 @@ async function refreshArtifacts() {
 }
 
 async function downloadArtifact(artifact) {
-  const response = await fetch("/artifacts/" + encodeURIComponent(artifact.id) + "/download", {
+  const response = await fetch("/web/artifacts/" + encodeURIComponent(artifact.id) + "/download", {
     headers: { "X-API-Token": state.token },
   });
   if (!response.ok) throw new Error("Falha no download do artefacto");
@@ -298,7 +298,7 @@ function init() {
   bind("artifact-form", "submit", async () => {
     if (!state.currentJob) return;
     const name = $("artifact-name").value.trim();
-    await api("/jobs/" + encodeURIComponent(state.currentJob.id) + "/artifacts?name=" + encodeURIComponent(name), {
+    await api("/web/jobs/" + encodeURIComponent(state.currentJob.id) + "/artifacts?name=" + encodeURIComponent(name), {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream", "X-Artifact-Name": name },
       body: name,
