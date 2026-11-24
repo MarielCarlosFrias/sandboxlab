@@ -38,7 +38,7 @@ def test_parse_full_trace_aggregates_by_name_and_errno():
 
 def test_parse_full_trace_accepts_strace_alignment_spaces():
     text = (
-        "269031 write(3, \"ok\", 2) = 2\n"
+        '269031 write(3, "ok", 2) = 2\n'
         "269031 exit_group(0)                    = ?\n"
         "269031 exit(0) = 0\n"
     )
