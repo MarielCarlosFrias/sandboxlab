@@ -248,5 +248,36 @@ configurar um remote e fazer push para obter essa evidência independente.
 
 Num host Windows real, use `.venv\\Scripts\\sandboxlab` com os mesmos
 perfis e opções. WSL2/WHPX só é usado quando o probe confirma disponibilidade.
+
+### Ficheiros `.exe`
+
+Um `.exe` Windows (PE/COFF) **não é um executável Linux**:
+
+- **Linux:** o SandboxLab não executa PE nativamente. Não há integração com
+  Wine nem fallback que finja compatibilidade. Execute binários Linux ELF,
+  scripts ou bundles Linux.
+- **Windows:** escolha o perfil explícito `windows-sandbox` para usar o backend
+  Windows Sandbox (nível 2), disponível apenas quando o probe confirma o
+  componente Windows Sandbox em edições suportadas. O perfil evita escolher WSL
+  ou a microVM Linux por engano e não faz fallback silencioso.
+
+```powershell
+.venv\Scripts\sandboxlab probe
+.venv\Scripts\sandboxlab run .\programa.exe --profile windows-sandbox --json
+```
+
+Na GUI Windows, escolha o mesmo perfil em **Executar → Perfil**. stdout/stderr
+e os diagnósticos aparecem em **Resultado**, como nas execuções Linux. O Windows
+Sandbox não devolve o exit code do programa neste backend (`exit_code=null`);
+não interprete isso como sucesso. Só uma instância Windows Sandbox é usada de
+cada vez. `cpu_percent`, `max_processes`, `monitor_syscalls`, partilha de
+ecrã/áudio e pastas graváveis não são suportados neste backend; a GUI impede
+essas opções em vez de fingir que foram aplicadas.
+
+Sem Windows Sandbox, um `.exe` pode usar **Job Objects** (nível 4, fraco) apenas
+com uma escolha explícita de isolamento fraco; não é equivalente ao Windows
+Sandbox nem a uma microVM. WSL2 serve para programas Linux, não para lançar
+`.exe` Windows, porque o interop da distro dedicada está desligado.
+
 Neste checkout, Windows não foi validado localmente; os testes condicionais e
 o workflow Windows fornecem a via de validação adequada.

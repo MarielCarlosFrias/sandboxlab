@@ -135,6 +135,25 @@ wsl --install                                    # antes do backend principal
 | 2 | Windows Sandbox (Pro/Enterprise/Education) |
 | 4 | Job Objects — **fraco**, só com `--allow-weak-isolation` |
 
+### `.exe` no Windows e no Linux
+
+Um `.exe` Windows (PE/COFF) só é executado como programa Windows num host
+Windows compatível. No Linux, o SandboxLab não o executa nativamente e não usa
+Wine como fallback. No Windows, use o perfil explícito `windows-sandbox`:
+
+```powershell
+.venv\Scripts\sandboxlab probe
+.venv\Scripts\sandboxlab run .\programa.exe --profile windows-sandbox --json
+```
+
+Este perfil restringe a seleção ao Windows Sandbox (nível 2), evita escolher
+WSL/microVM Linux por engano e falha fechado se o componente não existir. O
+Windows Sandbox não propaga o exit code (`exit_code=null`) e permite uma
+instância de cada vez. CPU/process quotas e monitorização de syscalls não são
+suportados por este backend e falham explicitamente quando solicitados.
+Job Objects é uma alternativa fraca, apenas com
+`--allow-weak-isolation`; WSL2 é para programas Linux, não para `.exe`.
+
 ## microVM (nível 0, opcional)
 
 A imagem local é montada a partir do **kernel do host** (ou de um kernel

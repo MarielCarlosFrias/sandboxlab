@@ -157,9 +157,12 @@ def _validate_options(req: RunRequest, profile: Profile) -> None:
     unsupported = []
     if req.monitor_syscalls or profile.monitor_syscalls:
         unsupported.append("monitor_syscalls")
-    if req.cpu_percent or profile.cpu_percent:
+    # Adaptive profile defaults are not user requests. The engine does not
+    # materialize CPU/process defaults for this backend; any value still
+    # present here was explicitly requested and must fail closed.
+    if req.cpu_percent is not None:
         unsupported.append("cpu_percent")
-    if req.max_processes or profile.max_processes:
+    if req.max_processes is not None:
         unsupported.append("max_processes")
     if req.fs_writable_paths:
         unsupported.append("fs_writable_paths")

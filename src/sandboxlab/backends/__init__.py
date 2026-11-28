@@ -42,6 +42,10 @@ def select_backend(
     caps: Capabilities, profile: Profile, allow_weak: bool = False
 ) -> Backend:
     available = _available_backends(caps)
+    if profile.backend:
+        available = [
+            backend for backend in available if backend.name == profile.backend
+        ]
     # Lightest first; skip backends too weak, unless explicitly allowed.
     for backend in available:
         if backend.isolation_level <= profile.min_isolation_level:
@@ -55,9 +59,15 @@ def select_backend(
         if profile.min_isolation_level == 0
         else ""
     )
+    backend_hint = (
+        f" A seleção está limitada ao backend '{profile.backend}'; verifica "
+        "a disponibilidade e o nível de isolamento exigido."
+        if profile.backend
+        else ""
+    )
     raise IsolationUnavailableError(
         f"Nenhum backend cumpre o isolamento nível "
         f"{profile.min_isolation_level} exigido pelo perfil "
-        f"'{profile.name}'.{missing}{vm_hint} "
+        f"'{profile.name}'.{missing}{vm_hint}{backend_hint} "
         "Veja `sandboxlab probe` para perceber o que falta nesta máquina."
     )

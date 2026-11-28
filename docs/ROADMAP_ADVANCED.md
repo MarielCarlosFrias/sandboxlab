@@ -88,6 +88,11 @@ negativos, documentação e evidência real no ambiente aplicável.
     Comparação no Histórico da GUI com worker em background. Evidência: 712
     testes passados e 6 skips, incluindo runs Linux reais, truncamento, inputs
     hostis e quality gates. Detalhes em docs/ANALYSIS.md.
+12. **Formatos Windows — CONCLUÍDO:** perfil explícito `windows-sandbox`
+    restringe PE/batch ao backend Windows Sandbox e falha fechado quando não
+    existe; Linux rejeita PE/batch antes de executar, sem Wine/fallback.
+    GUI adapta seletor e opções incompatíveis. Evidência: 719 testes passados
+    e 6 skips; testes simulados Windows, sem validação Windows real neste host.
 
 ## Baseline
 

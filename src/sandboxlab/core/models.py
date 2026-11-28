@@ -159,6 +159,9 @@ class Profile(BaseModel):
 
     name: str
     description: str = ""
+    # Optional explicit backend restriction. It only narrows selection; it
+    # never bypasses the profile's minimum isolation or weak-backend consent.
+    backend: str | None = None
     min_isolation_level: int = 1
     network: NetworkMode = NetworkMode.NONE
     timeout_s: int = 30

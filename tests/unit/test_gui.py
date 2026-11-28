@@ -88,6 +88,47 @@ def test_profiles_loaded_into_combo(window):
     assert "strict" in items and "vm-paranoico" in items
 
 
+def test_windows_profile_omits_cpu_and_rejects_unsupported(window, monkeypatch):
+    captured = _capture_requests(monkeypatch)
+
+    class _Dummy:
+        def connect(self, *args, **kwargs):
+            pass
+
+    class FakeWorker:
+        def __init__(self, request, run_id=None):
+            self.finished_report = _Dummy()
+            self.failed = _Dummy()
+
+        def moveToThread(self, thread):
+            pass
+
+        def run(self):
+            pass
+
+    monkeypatch.setattr("sandboxlab.gui.main_window.RunWorker", FakeWorker)
+    window.binary_edit.setText("/x/prog.exe")
+    window.profile_combo.setCurrentText("windows-sandbox")
+    assert not window.cpu_slider.isEnabled()
+    window._start_run()
+    assert captured[0]["cpu_percent"] is None
+    stop_run_thread(window)
+
+    window.monitor_check.setChecked(True)
+    window.run_button.setEnabled(True)
+    window._start_run()
+    assert len(captured) == 1
+    assert "monitor_syscalls" in window.run_status.text()
+
+
+def test_windows_profile_has_backend_tooltip(window):
+    from PySide6.QtCore import Qt
+
+    index = window.profile_combo.findText("windows-sandbox")
+    assert index >= 0
+    assert "Windows Sandbox" in window.profile_combo.itemData(index, Qt.ToolTipRole)
+
+
 def test_default_profile_is_selected(window, monkeypatch):
     from sandboxlab.core.settings import Settings
 

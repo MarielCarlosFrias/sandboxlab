@@ -143,7 +143,9 @@ class MainWindow(QMainWindow):
 
         self.binary_edit = QLineEdit()
         self.binary_edit.setPlaceholderText(
-            "executável Linux, script ou bundle — ex.: /bin/ls, /usr/bin/python3"
+            "executável .exe/.bat ou script"
+            if os.name == "nt"
+            else "executável Linux, script ou bundle — ex.: /bin/ls, /usr/bin/python3"
         )
         pick = QPushButton("Procurar…")
         pick.clicked.connect(self._pick_binary)
@@ -183,6 +185,7 @@ class MainWindow(QMainWindow):
         form.addRow("Ficheiros de entrada:", inputs_box)
 
         self.profile_combo = QComboBox()
+        self.profile_combo.currentTextChanged.connect(self._on_profile_changed)
         form.addRow("Perfil:", self.profile_combo)
 
         self.timeout_spin = QSpinBox()
@@ -351,17 +354,27 @@ class MainWindow(QMainWindow):
             return
         for name in sorted(profiles):
             self.profile_combo.addItem(name)
+            self.profile_combo.setItemData(
+                self.profile_combo.count() - 1,
+                profiles[name].description,
+                Qt.ToolTipRole,
+            )
         selected = default_profile if default_profile in profiles else "strict"
         if selected in profiles:
             self.profile_combo.setCurrentText(selected)
+        self._on_profile_changed(self.profile_combo.currentText())
         self.run_button.setEnabled(True)
 
     def _pick_binary(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Escolher executável Linux, script ou binário",
+            "Escolher executável ou script",
             "",
-            "Programas e scripts (*);;Todos os ficheiros (*)",
+            (
+                "Programas Windows (*.exe *.bat *.cmd);;Todos os ficheiros (*)"
+                if os.name == "nt"
+                else "Programas e scripts (*);;Todos os ficheiros (*)"
+            ),
         )
         if path:
             from pathlib import Path
@@ -381,6 +394,15 @@ class MainWindow(QMainWindow):
                     )
                     return
             self.binary_edit.setText(path)
+
+    def _on_profile_changed(self, name: str) -> None:
+        unsupported = name == "windows-sandbox"
+        self.cpu_slider.setEnabled(not unsupported)
+        self.cpu_slider.setToolTip(
+            "Windows Sandbox não aplica cpu_percent neste backend."
+            if unsupported
+            else "Percentagem máxima de CPU para o programa."
+        )
 
     def _on_memory_changed(self, v: int) -> None:
         self.memory_label.setText(f"{v} MB" if v else "0 (adaptativa)")
@@ -512,14 +534,42 @@ class MainWindow(QMainWindow):
             self.inputs_list.item(i).text() for i in range(self.inputs_list.count())
         ]
 
+        profile_name = self.profile_combo.currentText() or None
+        if profile_name == "windows-sandbox":
+            unsupported = []
+            if self.monitor_check.isChecked():
+                unsupported.append("monitor_syscalls")
+            if self.display_check.isChecked():
+                unsupported.append("share_display")
+            if self.audio_check.isChecked():
+                unsupported.append("share_audio")
+            if self.light_mode:
+                unsupported.append("light")
+            if self._advanced_group.isChecked():
+                if self.processes_spin.value():
+                    unsupported.append("max_processes")
+                if self.writable_edit.text().strip():
+                    unsupported.append("fs_writable_paths")
+                if self.warm_check.isChecked():
+                    unsupported.append("warm_pool")
+            if unsupported:
+                self.run_status.setText(
+                    "Windows Sandbox não suporta: " + ", ".join(unsupported)
+                )
+                return
+
         req_kwargs = {
             "binary": binary,
             "args": args,
-            "profile": self.profile_combo.currentText() or None,
+            "profile": profile_name,
             # 0 = "o perfil decide": the request carries None (D37).
             "timeout_s": (self.timeout_spin.value() or None),
             "memory_mb": self.memory_slider.value() or None,  # 0 = adaptativa
-            "cpu_percent": self.cpu_slider.value(),
+            # O Windows Sandbox não implementa CPU/process quotas. O motor
+            # rejeita valores explícitos; não enviar o default visual de 50%.
+            "cpu_percent": (
+                None if profile_name == "windows-sandbox" else self.cpu_slider.value()
+            ),
             "keep": self.keep_check.isChecked(),
             "allow_weak_isolation": self.weak_check.isChecked(),
             "input_files": input_files,

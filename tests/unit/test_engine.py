@@ -104,6 +104,19 @@ def test_warm_pool_is_rejected_for_non_qemu_backend(fake_env):
     assert not fake.calls
 
 
+def test_linux_rejects_windows_pe_before_backend(fake_env, tmp_path):
+    import sys
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("a rejeição PE específica é do backend Linux")
+    fake, _ = fake_env
+    executable = tmp_path / "programa.exe"
+    executable.write_bytes(b"MZ" + b"\0" * 20)
+    with pytest.raises(InvalidRequestError, match="windows-sandbox"):
+        engine.run(RunRequest(binary=executable))
+    assert not fake.calls
+
+
 def test_run_uses_single_entry_point(fake_env):
     fake, prog = fake_env
     req = RunRequest(binary=prog)
