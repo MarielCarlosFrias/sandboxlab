@@ -194,6 +194,31 @@ F5 para atualizar o probe, Ctrl+D para alternar o tema, histórico em thread
 separada, replay, rede e tabela de syscalls. Ao fechar durante uma execução,
 solicita cancelamento e aguarda as threads auxiliares com limite de tempo.
 
+### Executar um programa Linux na GUI desktop
+
+1. Abrir `sandboxlab gui` e ficar na aba **Executar**.
+2. Em **Programa**, escolher **Procurar…** e selecionar o executável Linux,
+   script ou binário. Ao escolher um symlink no seletor, a GUI resolve e mostra
+   o ficheiro real; caminhos symlink escritos manualmente continuam a ser
+   rejeitados pelo motor.
+3. Escrever argumentos se necessário, por exemplo `"olá GUI Linux"`.
+4. Escolher `strict` para bwrap ou `vm-paranoico` para a microVM. Para programas
+   de terminal não é necessário partilhar ecrã nem áudio.
+5. Clicar **Executar no sandbox**. A aba **Resultado → Saída ao vivo** abre
+   imediatamente e mostra stdout/stderr enquanto o processo ainda corre.
+6. No fim, abrir **Resultado → Diagnóstico** para Ficheiros, Syscalls, Rede e
+   Replay. É possível guardar a saída, guardar/copiar o JSON e abrir a pasta do
+   relatório.
+
+Uma aplicação Linux gráfica não fica embutida na aba Resultado: a aba mostra a
+saída e as evidências. Para a janela do programa aparecer separadamente, é
+necessário ativar explicitamente **Partilhar a sessão gráfica**, o que
+enfraquece o isolamento. Num host Windows, executáveis Linux exigem o backend
+WSL configurado; não são executados nativamente pelo Windows.
+
+A integração offscreen executa um binário Linux real e comprova que a primeira
+linha de stdout aparece antes de o processo terminar.
+
 ## CI e validação
 
 ```bash

@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import QObject, QSettings, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFontDatabase
+from PySide6.QtGui import QAction, QColor, QFontDatabase, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -118,7 +118,7 @@ class MainWindow(QMainWindow):
 
         self.binary_edit = QLineEdit()
         self.binary_edit.setPlaceholderText(
-            "ficheiro executável, script, ou pasta de um programa (bundle)"
+            "executável Linux, script ou bundle — ex.: /bin/ls, /usr/bin/python3"
         )
         pick = QPushButton("Procurar…")
         pick.clicked.connect(self._pick_binary)
@@ -266,6 +266,8 @@ class MainWindow(QMainWindow):
         self.detail_combo.addItems(["normal", "brief", "full"])
         adv.addRow("Detalhe do relatório:", self.detail_combo)
         form.addRow(self._advanced_group)
+        self._advanced_group.toggled.connect(self._set_advanced_options_visible)
+        self._set_advanced_options_visible(self._advanced_group.isChecked())
 
         buttons = QHBoxLayout()
         self.run_button = QPushButton("Executar no sandbox")
@@ -280,6 +282,7 @@ class MainWindow(QMainWindow):
         form.addRow("", buttons)
 
         self.run_status = QLabel("")
+        self.run_status.setTextFormat(Qt.PlainText)
         self.run_status.setWordWrap(True)
         form.addRow("", self.run_status)
         return w
@@ -329,12 +332,41 @@ class MainWindow(QMainWindow):
         self.run_button.setEnabled(True)
 
     def _pick_binary(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Escolher programa")
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Escolher executável Linux, script ou binário",
+            "",
+            "Programas e scripts (*);;Todos os ficheiros (*)",
+        )
         if path:
+            from pathlib import Path
+
+            selected = Path(path)
+            if selected.is_symlink():
+                try:
+                    resolved = selected.resolve(strict=True)
+                except OSError as exc:
+                    self.statusBar().showMessage(
+                        f"Não consegui resolver o symlink: {exc}", 6000
+                    )
+                else:
+                    self.binary_edit.setText(str(resolved))
+                    self.statusBar().showMessage(
+                        f"Symlink resolvido para o ficheiro real: {resolved}", 6000
+                    )
+                    return
             self.binary_edit.setText(path)
 
     def _on_memory_changed(self, v: int) -> None:
         self.memory_label.setText(f"{v} MB" if v else "0 (adaptativa)")
+
+    def _set_advanced_options_visible(self, visible: bool) -> None:
+        """Recolher realmente as opções avançadas, não apenas desativá-las."""
+        children = self._advanced_group.findChildren(
+            QWidget, options=Qt.FindDirectChildrenOnly
+        )
+        for child in children:
+            child.setVisible(visible)
 
     def _update_danger_banner(self, _checked: bool = False) -> None:
         """Aviso persistente (não modal) quando o isolamento é enfraquecido."""
@@ -396,6 +428,37 @@ class MainWindow(QMainWindow):
             f"{level if level is not None else 'nenhum'}"
         )
         self._fill_probe_table(caps)
+
+    def _show_result_output(self) -> None:
+        if hasattr(self, "result_tabs"):
+            self.result_tabs.setCurrentIndex(0)
+        tabs = self.centralWidget()
+        if isinstance(tabs, QTabWidget):
+            tabs.setCurrentIndex(1)
+
+    def _prepare_result_for_run(
+        self, run_id: str, binary: str, profile: str | None
+    ) -> None:
+        """Trocar para Resultado já durante o arranque, sem dados da run anterior."""
+        self._last_report = None
+        self._running_binary = binary
+        self._running_profile = profile or "predefinido"
+        self._set_report_actions_enabled(False)
+        self.summary_label.setText(f"Execução {run_id} em curso…\nPrograma: {binary}")
+        self.context_label.setText(
+            f"Perfil: {self._running_profile} · stdout/stderr ao vivo. "
+            "Os diagnósticos completos aparecem no fim."
+        )
+        self.resources_label.setText("A aguardar o fim da execução…")
+        self.stdout_text.clear()
+        self.stderr_text.clear()
+        self.files_tree.clear()
+        self.accessed_table.setRowCount(0)
+        self.trace_table.setRowCount(0)
+        self.network_table.setRowCount(0)
+        self.syscalls_text.clear()
+        self.replay_text.clear()
+        self._show_result_output()
 
     def _start_run(self) -> None:
         import shlex
@@ -467,6 +530,12 @@ class MainWindow(QMainWindow):
             req_kwargs["detail"] = "brief"
             req_kwargs["light"] = True  # core-level light: no heavy monitors
 
+        try:
+            request = RunRequest(**req_kwargs)
+        except (TypeError, ValueError) as exc:
+            self.run_status.setText(f"Pedido inválido: {exc}")
+            return
+
         # Permite «repetir última execução» sem reconstruir o pedido.
         self._last_request_kwargs = {
             k: v for k, v in req_kwargs.items() if k != "cancel_event"
@@ -487,10 +556,9 @@ class MainWindow(QMainWindow):
         import uuid
 
         self._run_id = uuid.uuid4().hex[:12]
+        self._prepare_result_for_run(self._run_id, binary, req_kwargs.get("profile"))
         self._log_offsets = {"stdout": 0, "stderr": 0}
         self._log_partial = {"stdout": b"", "stderr": b""}
-        self.stdout_text.clear()
-        self.stderr_text.clear()
         self._log_timer = QTimer(self)
         self._log_timer.timeout.connect(self._follow_log)
         self._log_timer.start(400)
@@ -507,7 +575,7 @@ class MainWindow(QMainWindow):
             previous.quit()
             previous.wait(3000)
         self._run_thread_before = self._run_thread
-        self._run_worker = RunWorker(RunRequest(**req_kwargs), run_id=self._run_id)
+        self._run_worker = RunWorker(request, run_id=self._run_id)
         self._run_worker.moveToThread(self._run_thread)
         self._run_thread.started.connect(self._run_worker.run)
         self._run_worker.finished_report.connect(self._on_report)
@@ -520,7 +588,19 @@ class MainWindow(QMainWindow):
         self._stop_timer()
         self.run_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
+        self._last_report = None
+        self._running_binary = None
+        self._set_report_actions_enabled(False)
         self.run_status.setText(f"Erro (exit {exit_code}): {message}")
+        self.summary_label.setText(
+            f"A execução falhou (código SandboxLab {exit_code})."
+        )
+        hint = ""
+        if "simbólicas" in message or "symlink" in message.casefold():
+            hint = " Escolha o ficheiro real através de Procurar…"
+        self.context_label.setText(message + hint)
+        self.resources_label.setText("Não foi produzido um relatório completo.")
+        self._show_result_output()
 
     def _stop_timer(self) -> None:
         timer = getattr(self, "_timer", None)
@@ -550,6 +630,11 @@ class MainWindow(QMainWindow):
         self.run_status.setText(
             f"A executar no sandbox… {self._elapsed_s:.0f} s (timeout {limit})"
         )
+        if getattr(self, "_running_binary", None):
+            self.summary_label.setText(
+                f"Execução {self._run_id} em curso… {self._elapsed_s:.0f} s "
+                f"(timeout {limit})\nPrograma: {self._running_binary}"
+            )
 
     @staticmethod
     def _read_log_bytes(path, offset: int) -> tuple[bytes, int]:
@@ -566,7 +651,7 @@ class MainWindow(QMainWindow):
         text = data.decode("utf-8", errors="replace")
         widget = self.stdout_text if stream == "stdout" else self.stderr_text
         widget.appendPlainText(text)
-        widget.moveCursor(widget.textCursor().End)
+        widget.moveCursor(QTextCursor.MoveOperation.End)
 
     def _follow_log(self) -> None:
         """Mostrar a saída em direto sem juntar linhas parciais (D40)."""
@@ -616,9 +701,7 @@ class MainWindow(QMainWindow):
         self._last_report = report
         self._show_report(report)
         self._refresh_history()
-        tabs = self.centralWidget()
-        if isinstance(tabs, QTabWidget):
-            tabs.setCurrentIndex(1)  # Resultado
+        self._show_result_output()
 
     # ------------------------------------------------------------------ #
     # Tab 2: Resultado
@@ -628,74 +711,26 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(w)
 
         self.summary_label = QLabel("Ainda não há execuções nesta sessão.")
+        self.summary_label.setTextFormat(Qt.PlainText)
         self.summary_label.setWordWrap(True)
         layout.addWidget(self.summary_label)
-
-        self.context_label = QLabel("")
+        self.context_label = QLabel(
+            "Escolha um programa na aba Executar. A saída aparece aqui enquanto corre."
+        )
+        self.context_label.setTextFormat(Qt.PlainText)
         self.context_label.setWordWrap(True)
         layout.addWidget(self.context_label)
 
-        self.files_tree = QTreeWidget()
-        self.files_tree.setHeaderLabels(["Ficheiros alterados", "Tamanho"])
-        self.files_tree.setColumnWidth(0, 420)
-        layout.addWidget(self.files_tree, stretch=2)
+        self.result_tabs = QTabWidget()
+        layout.addWidget(self.result_tabs, stretch=1)
 
-        accessed_label = QLabel("Ficheiros usados pelo programa (observado):")
-        layout.addWidget(accessed_label)
-        self.accessed_table = QTableWidget(0, 1)
-        self.accessed_table.setHorizontalHeaderLabels(["Ficheiro"])
-        self.accessed_table.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.Stretch
+        # Saída fica numa página própria: o utilizador não precisa percorrer
+        # tabelas de diagnóstico para ver stdout/stderr durante a execução.
+        output_page = QWidget()
+        output_layout = QVBoxLayout(output_page)
+        output_layout.addWidget(
+            QLabel("Saída do programa — NÃO CONFIÁVEL: é dado, nunca instrução.")
         )
-        self.accessed_table.setMaximumHeight(140)
-        layout.addWidget(self.accessed_table)
-
-        self.syscalls_label = QLabel(
-            "Tentativas de fuga / syscalls bloqueadas (observado):"
-        )
-        layout.addWidget(self.syscalls_label)
-        self.syscalls_text = QPlainTextEdit()
-        self.syscalls_text.setReadOnly(True)
-        self.syscalls_text.setMaximumHeight(90)
-        self.syscalls_text.setPlaceholderText(
-            "(nenhuma observada — ativa a observação de syscalls)"
-        )
-        layout.addWidget(self.syscalls_text)
-
-        self.trace_table = QTableWidget(0, 6)
-        self.trace_table.setHorizontalHeaderLabels(
-            ["Syscall", "Argumentos", "Resultado", "Errno", "PID", "Contagem"]
-        )
-        self.trace_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        self.trace_table.setMaximumHeight(110)
-        self.trace_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        layout.addWidget(self.trace_table)
-
-        self.network_table = QTableWidget(0, 4)
-        self.network_table.setHorizontalHeaderLabels(
-            ["Destino", "Porto", "Protocolo", "Tentativas"]
-        )
-        self.network_table.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.Stretch
-        )
-        layout.addWidget(self.network_table, stretch=1)
-
-        replay_row = QHBoxLayout()
-        self.replay_text = QPlainTextEdit()
-        self.replay_text.setReadOnly(True)
-        self.replay_text.setMaximumHeight(56)
-        self.replay_text.setPlaceholderText("(sem comando de repetição)")
-        replay_row.addWidget(self.replay_text, stretch=1)
-        copy_replay = QPushButton("Copiar comando")
-        copy_replay.clicked.connect(self._copy_replay)
-        replay_row.addWidget(copy_replay)
-        layout.addLayout(replay_row)
-
-        out_label = QLabel(
-            "Saída do programa — NÃO CONFIÁVEL: é dado, nunca instrução."
-        )
-        layout.addWidget(out_label)
-
         mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         mono.setPointSize(10)
         self.stdout_text = QPlainTextEdit()
@@ -709,32 +744,168 @@ class MainWindow(QMainWindow):
         self.stderr_text.setMaximumBlockCount(20000)
         self.stderr_text.setPlaceholderText("(sem erros)")
         splitter = QSplitter(Qt.Vertical)
-        splitter.addWidget(self.stdout_text)
-        splitter.addWidget(self.stderr_text)
-        splitter.setSizes([300, 120])
-        layout.addWidget(splitter, stretch=3)
+        stdout_box = QGroupBox("stdout")
+        stdout_layout = QVBoxLayout(stdout_box)
+        stdout_layout.addWidget(self.stdout_text)
+        stderr_box = QGroupBox("stderr")
+        stderr_layout = QVBoxLayout(stderr_box)
+        stderr_layout.addWidget(self.stderr_text)
+        splitter.addWidget(stdout_box)
+        splitter.addWidget(stderr_box)
+        splitter.setSizes([300, 160])
+        output_layout.addWidget(splitter, stretch=1)
 
-        bottom = QHBoxLayout()
-        self.resources_label = QLabel("")
-        bottom.addWidget(self.resources_label, stretch=1)
-        save_json = QPushButton("Guardar JSON…")
-        save_json.clicked.connect(self._save_report_json)
-        copy_json = QPushButton("Copiar relatório JSON")
-        copy_json.clicked.connect(self._copy_report_json)
-        bottom.addWidget(save_json)
-        bottom.addWidget(copy_json)
-        layout.addLayout(bottom)
-
-        copy_row = QHBoxLayout()
+        output_actions = QHBoxLayout()
         copy_stdout = QPushButton("Copiar stdout")
         copy_stdout.clicked.connect(lambda: self._copy_output("stdout"))
         copy_stderr = QPushButton("Copiar stderr")
         copy_stderr.clicked.connect(lambda: self._copy_output("stderr"))
-        copy_row.addWidget(copy_stdout)
-        copy_row.addWidget(copy_stderr)
-        copy_row.addStretch(1)
-        layout.addLayout(copy_row)
+        save_output = QPushButton("Guardar saída…")
+        save_output.clicked.connect(self._save_output)
+        output_actions.addWidget(copy_stdout)
+        output_actions.addWidget(copy_stderr)
+        output_actions.addWidget(save_output)
+        output_actions.addStretch(1)
+        output_layout.addLayout(output_actions)
+        self.result_tabs.addTab(output_page, "Saída ao vivo")
+
+        diagnostic_page = QWidget()
+        diagnostic_layout = QVBoxLayout(diagnostic_page)
+        self.resources_label = QLabel("Os recursos aparecem no fim da execução.")
+        self.resources_label.setWordWrap(True)
+        diagnostic_layout.addWidget(self.resources_label)
+        self.diagnostic_tabs = QTabWidget()
+        diagnostic_layout.addWidget(self.diagnostic_tabs, stretch=1)
+
+        files_page = QWidget()
+        files_layout = QVBoxLayout(files_page)
+        self.files_tree = QTreeWidget()
+        self.files_tree.setHeaderLabels(["Ficheiros alterados", "Tamanho"])
+        self.files_tree.setColumnWidth(0, 420)
+        files_layout.addWidget(self.files_tree, stretch=2)
+        files_layout.addWidget(QLabel("Ficheiros usados pelo programa (observado):"))
+        self.accessed_table = QTableWidget(0, 1)
+        self.accessed_table.setHorizontalHeaderLabels(["Ficheiro"])
+        self.accessed_table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.Stretch
+        )
+        self.accessed_table.setMaximumHeight(180)
+        files_layout.addWidget(self.accessed_table, stretch=1)
+        self.diagnostic_tabs.addTab(files_page, "Ficheiros")
+
+        syscalls_page = QWidget()
+        syscalls_layout = QVBoxLayout(syscalls_page)
+        self.syscalls_label = QLabel(
+            "Tentativas de fuga / syscalls bloqueadas (observado):"
+        )
+        syscalls_layout.addWidget(self.syscalls_label)
+        self.syscalls_text = QPlainTextEdit()
+        self.syscalls_text.setReadOnly(True)
+        self.syscalls_text.setMaximumHeight(110)
+        self.syscalls_text.setPlaceholderText(
+            "(nenhuma observada — ativa a observação de syscalls)"
+        )
+        syscalls_layout.addWidget(self.syscalls_text)
+        self.trace_table = QTableWidget(0, 6)
+        self.trace_table.setHorizontalHeaderLabels(
+            ["Syscall", "Argumentos", "Resultado", "Errno", "PID", "Contagem"]
+        )
+        self.trace_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.trace_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        syscalls_layout.addWidget(self.trace_table, stretch=1)
+        self.diagnostic_tabs.addTab(syscalls_page, "Syscalls")
+
+        network_page = QWidget()
+        network_layout = QVBoxLayout(network_page)
+        network_layout.addWidget(
+            QLabel("Destinos observados (não significa autorizados):")
+        )
+        self.network_table = QTableWidget(0, 4)
+        self.network_table.setHorizontalHeaderLabels(
+            ["Destino", "Porto", "Protocolo", "Tentativas"]
+        )
+        self.network_table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.Stretch
+        )
+        network_layout.addWidget(self.network_table, stretch=1)
+        self.diagnostic_tabs.addTab(network_page, "Rede")
+
+        replay_page = QWidget()
+        replay_layout = QVBoxLayout(replay_page)
+        replay_layout.addWidget(QLabel("Comando e hash para repetir a execução:"))
+        self.replay_text = QPlainTextEdit()
+        self.replay_text.setReadOnly(True)
+        self.replay_text.setPlaceholderText("(sem comando de repetição)")
+        replay_layout.addWidget(self.replay_text, stretch=1)
+        copy_replay = QPushButton("Copiar comando")
+        copy_replay.clicked.connect(self._copy_replay)
+        replay_layout.addWidget(copy_replay)
+        self.diagnostic_tabs.addTab(replay_page, "Replay")
+        self.result_tabs.addTab(diagnostic_page, "Diagnóstico")
+
+        report_actions = QHBoxLayout()
+        self.save_report_button = QPushButton("Guardar JSON…")
+        self.save_report_button.clicked.connect(self._save_report_json)
+        self.copy_report_button = QPushButton("Copiar relatório JSON")
+        self.copy_report_button.clicked.connect(self._copy_report_json)
+        self.open_report_button = QPushButton("Abrir pasta do relatório")
+        self.open_report_button.clicked.connect(self._open_report_folder)
+        report_actions.addWidget(self.save_report_button)
+        report_actions.addWidget(self.copy_report_button)
+        report_actions.addWidget(self.open_report_button)
+        report_actions.addStretch(1)
+        layout.addLayout(report_actions)
+        self._set_report_actions_enabled(False)
         return w
+
+    def _set_report_actions_enabled(self, enabled: bool) -> None:
+        for name in ("save_report_button", "copy_report_button", "open_report_button"):
+            button = getattr(self, name, None)
+            if button is not None:
+                button.setEnabled(enabled)
+
+    def _save_output(self) -> None:
+        run_id = getattr(self, "_run_id", None) or "saida"
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Guardar stdout e stderr",
+            f"{run_id}-saida.txt",
+            "Texto (*.txt)",
+        )
+        if not path:
+            return
+        data = (
+            "===== stdout =====\n"
+            + self.stdout_text.toPlainText()
+            + "\n===== stderr =====\n"
+            + self.stderr_text.toPlainText()
+            + "\n"
+        )
+        try:
+            from pathlib import Path
+
+            Path(path).write_text(data, encoding="utf-8")
+        except OSError as exc:
+            self.statusBar().showMessage(f"Não consegui guardar a saída: {exc}", 6000)
+            return
+        self.statusBar().showMessage(f"Saída guardada em {path}", 5000)
+
+    def _open_report_folder(self) -> None:
+        if self._last_report is None:
+            return
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        from ..core.runlog import run_dir
+
+        folder = run_dir(self._last_report.run_id)
+        if not folder.is_dir():
+            self.statusBar().showMessage(
+                "A pasta do relatório não está disponível.", 5000
+            )
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            self.statusBar().showMessage(f"Pasta do relatório: {folder}", 6000)
 
     def _report_json_text(self) -> str | None:
         if self._last_report is None:
@@ -931,6 +1102,8 @@ class MainWindow(QMainWindow):
         self.stderr_text.setPlainText(r.output.stderr)
         if r.output.truncated:
             self.stderr_text.appendPlainText("\n[saída truncada pelo limite do perfil]")
+        self._running_binary = None
+        self._set_report_actions_enabled(True)
 
     def _set_summary(self, line1: str, line2: str, color: QColor) -> None:
         self.summary_label.setText(f"{line1}\n{line2}")

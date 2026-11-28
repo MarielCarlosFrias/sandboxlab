@@ -71,10 +71,11 @@ negativos, documentação e evidência real no ambiente aplicável.
    CSP, eventos/logs, cancelamento, uploads/downloads com SHA-256 e ligação
    artefacto↔execução↔relatório. Evidência: 35 testes artefactos, 16 Web, 1
    montagem e packaging wheel/sdist/PyInstaller.
-10. **Revisão final — CONCLUÍDA:** 652 testes passados e 6 skips na suite
+10. **Revisão final — CONCLUÍDA:** 661 testes passados e 6 skips na suite
     global, Ruff/formatter limpos, wheel/sdist e selftest frio 12/12.
     GUI desktop/Web com opções avançadas, logs incrementais, artefactos,
-    acessibilidade e testes de concorrência; parser `strace` validado.
+    acessibilidade e testes de concorrência. Execução Linux real na GUI com
+    stdout antes do fim, diagnóstico separado e parser `strace` validado.
     `vm_boot.p95=392,1 ms` e `vm_warm_acquire.p95<0,03 ms`. Podman rootless
     local validado; adaptador LLM real com testes HTTP locais e entrega
     transacional exactly-once para handlers compatíveis. Workflow CI preparado

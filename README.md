@@ -161,8 +161,8 @@ A consola visual inclui separadores para Executar, Jobs, Políticas, Scheduler,
 Agentes e Sistema, incluindo aprovações one-shot, entrega RRULE, subagentes
 LLM, selftest e benchmarks frio/quente. Tem logs incrementais, artefactos de
 ficheiros, navegação por teclado, resumo de capacidades e opções de execução
-avançadas. A GUI desktop também inclui tema, histórico e replay. O token é o
-mesmo da API.
+avançadas. A GUI desktop abre Resultado/Saída ao vivo durante a execução e
+inclui Diagnóstico, tema, histórico e replay. O token é o mesmo da API.
 
 ## Capacidades avançadas
 
