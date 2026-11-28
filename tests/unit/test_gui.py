@@ -19,12 +19,15 @@ from PySide6.QtWidgets import QApplication
 from sandboxlab.core.models import (
     Capabilities,
     FileEntry,
+    NetworkMode,
     Report,
     ReportIsolation,
+    ReportReplay,
     ReportRequest,
     RiskLevel,
     RiskReport,
     RunRequest,
+    SyscallTraceRecord,
 )
 
 
@@ -314,3 +317,83 @@ def test_history_tab_lists_saved_runs(window, tmp_path, monkeypatch):
 def test_light_mode_uses_brief_detail(window):
     window.light_check.setChecked(True)
     assert window.light_mode is True
+
+
+def test_result_tab_shows_replay_network_and_trace(window):
+    rep = _report()
+    rep.replay = ReportReplay(
+        command=["sandboxlab", "run", "/x/prog.py"],
+        replay="sandboxlab run /x/prog.py",
+        binary_sha256="b" * 64,
+    )
+    rep.network.mode = NetworkMode.NONE
+    rep.syscalls_trace = [
+        SyscallTraceRecord(name="openat", args='"/etc/shadow"', errno="EACCES", count=2)
+    ]
+    window._show_report(rep)
+    assert "sandboxlab run /x/prog.py" in window.replay_text.toPlainText()
+    assert window.trace_table.rowCount() == 1
+    assert "Rede: none" in window.context_label.text()
+    assert "b" * 64 in window.replay_text.toPlainText()
+
+
+def test_danger_banner_tracks_weak_options(window):
+    window.display_check.setChecked(True)
+    assert not window.danger_banner.isHidden()
+    assert "isolamento" in window.danger_banner.text().lower()
+    window.display_check.setChecked(False)
+    assert window.danger_banner.isHidden()
+
+
+def test_close_requests_cancellation(window):
+    import threading
+
+    window._cancel = threading.Event()
+    window.close()
+    assert window._cancel.is_set()
+
+
+def test_advanced_options_reach_request(window, monkeypatch):
+    captured = _capture_requests(monkeypatch)
+
+    class _Dummy:
+        def connect(self, *args, **kwargs):
+            pass
+
+    class FakeWorker:
+        def __init__(self, request, run_id=None):
+            self.finished_report = _Dummy()
+            self.failed = _Dummy()
+
+        def moveToThread(self, thread):
+            pass
+
+        def run(self):
+            pass
+
+    monkeypatch.setattr("sandboxlab.gui.main_window.RunWorker", FakeWorker)
+    window.binary_edit.setText("/x/prog.py")
+    window._advanced_group.setChecked(True)
+    window.network_combo.setCurrentText("loopback")
+    window.processes_spin.setValue(32)
+    window._start_run()
+    assert captured[0]["network"] == "loopback"
+    assert captured[0]["max_processes"] == 32
+    stop_run_thread(window)
+
+
+def test_form_state_does_not_persist_arguments(window, monkeypatch):
+    saved = {}
+
+    class FakeSettings:
+        def setValue(self, key, value):
+            saved[key] = value
+
+        def sync(self):
+            pass
+
+    monkeypatch.setattr(window, "_settings", lambda: FakeSettings())
+    window.args_edit.setText("--password secreto")
+    window._save_form_state()
+    assert "args" not in saved
+    assert saved["binary"] == window.binary_edit.text()

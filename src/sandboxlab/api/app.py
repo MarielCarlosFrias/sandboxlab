@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from ..core.goals import GoalBlockedError, GoalError, GoalNotFoundError, GoalStore
@@ -26,6 +26,7 @@ from ..core.job_runner import JobRunner
 from ..core.jobs import (
     InvalidTransitionError,
     JobNotFoundError,
+    JobStatus,
     JobStore,
     QuotaExceededError,
 )
@@ -112,11 +113,17 @@ class RunAPIRequest(BaseModel):
     profile: str | None = None
     timeout_s: int | None = Field(default=None, ge=MIN_TIMEOUT_S, le=MAX_TIMEOUT_S)
     memory_mb: int | None = Field(default=None, ge=16)
+    cpu_percent: int | None = Field(default=None, ge=1, le=100)
     network: NetworkMode | None = None
     input_files: list[Path] = Field(default_factory=list)
     entrypoint: str | None = None
     run_id: str | None = None
     warm_pool: bool = False
+    keep: bool = False
+    monitor_syscalls: bool = False
+    share_display: bool = False
+    share_audio: bool = False
+    allow_weak_isolation: bool = False
 
     @field_validator("run_id")
     @classmethod
@@ -434,7 +441,10 @@ def create_app(
         from ..vm.selftest import run_selftest
 
         result = run_selftest(get_capabilities(refresh=True))
-        return {"ok": result.ok, "boot_ms": result.boot_ms, "lines": result.lines}
+        # SelfTestResult.lines() é um método; stubs e caches podem expor
+        # uma lista pronta. Aceitar ambos sem quebrar o contrato JSON.
+        lines = result.lines() if callable(result.lines) else result.lines
+        return {"ok": result.ok, "boot_ms": result.boot_ms, "lines": lines}
 
     @app.post("/system/benchmark", dependencies=[Depends(auth)])
     def system_benchmark(body: SystemBenchmarkRequest) -> dict:
@@ -650,6 +660,20 @@ def create_app(
             return agent_projection(agents.get(name))
         except SubagentNotFoundError as exc:
             raise HTTPException(404, "Subagente não encontrado.") from exc
+
+    @app.get("/jobs", dependencies=[Depends(auth)])
+    def list_jobs(
+        status: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=100),
+    ) -> list[dict]:
+        """Lista de jobs — usada pela consola visual (section §15 web)."""
+        try:
+            selected = None if status is None else JobStatus(status)
+        except ValueError as exc:
+            raise HTTPException(400, "Estado de job inválido.") from exc
+        return [
+            job.to_dict() for job in runner.store.list(status=selected, limit=limit)
+        ]
 
     @app.post("/jobs", status_code=202, dependencies=[Depends(auth)])
     def post_job(body: RunAPIRequest) -> dict:

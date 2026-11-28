@@ -47,6 +47,45 @@ def test_system_doctor_and_selftest(tmp_path, monkeypatch):
     client.close()
 
 
+def test_jobs_list_and_extended_submission(tmp_path):
+    client = _client(tmp_path)
+    headers = _headers(tmp_path)
+    # A consola usava GET /jobs, que antes só existia na app montada em /web.
+    assert client.get("/jobs", headers=headers).status_code == 200
+    response = client.post(
+        "/jobs",
+        headers=headers,
+        json={
+            "binary": "/fake",
+            "profile": "strict",
+            "monitor_syscalls": True,
+            "share_display": True,
+            "cpu_percent": 75,
+            "network": "none",
+        },
+    )
+    assert response.status_code == 202
+    detail = client.get("/jobs/" + response.json()["id"], headers=headers).json()
+    assert detail["request"]["monitor_syscalls"] is True
+    assert detail["request"]["share_display"] is True
+    assert detail["request"]["cpu_percent"] == 75
+    assert detail["request"]["network"] == "none"
+    client.close()
+
+
+def test_selftest_accepts_callable_or_list_lines(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    headers = _headers(tmp_path)
+    monkeypatch.setattr(
+        "sandboxlab.vm.selftest.run_selftest",
+        lambda caps: SimpleNamespace(ok=True, boot_ms=1, lines=lambda: ["a", "b"]),
+    )
+    response = client.post("/system/selftest", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["lines"] == ["a", "b"]
+    client.close()
+
+
 def test_system_benchmark_is_explicit_and_injectable(tmp_path, monkeypatch):
     client = _client(tmp_path)
     headers = _headers(tmp_path)

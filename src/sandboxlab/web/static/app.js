@@ -1,9 +1,67 @@
 "use strict";
-const state = { token: sessionStorage.getItem("sandboxlab_token") || "", currentTab: "run", currentJob: null };
+const state = {
+  token: sessionStorage.getItem("sandboxlab_token") || "",
+  currentTab: "run",
+  currentJob: null,
+  logs: { timer: null, jobId: null, generation: 0, inFlight: false, offsets: { stdout: 0, stderr: 0 } },
+};
 const $ = (id) => document.getElementById(id);
 const text = (id, value) => { $(id).textContent = value == null ? "" : String(value); };
 const pretty = (value) => JSON.stringify(value, null, 2);
 const show = (id, value) => text(id, typeof value === "string" ? value : pretty(value));
+
+function reportError(error) {
+  const element = $("global-error");
+  element.textContent = error && error.message ? error.message : String(error);
+  element.hidden = false;
+}
+function clearError() {
+  const element = $("global-error");
+  element.textContent = "";
+  element.hidden = true;
+}
+window.addEventListener("unhandledrejection", (event) => reportError(event.reason));
+
+function splitArgs(value) {
+  const args = [];
+  let current = "";
+  let quote = null;
+  let escaped = false;
+  let started = false;
+  for (const char of value) {
+    if (escaped) {
+      current += char;
+      started = true;
+      escaped = false;
+    } else if (char === "\\") {
+      escaped = true;
+      started = true;
+    } else if (quote) {
+      if (char === quote) {
+        quote = null;
+        started = true;
+      } else {
+        current += char;
+        started = true;
+      }
+    } else if (char === "\"" || char === "'") {
+      quote = char;
+      started = true;
+    } else if (/\s/.test(char)) {
+      if (started) {
+        args.push(current);
+        current = "";
+        started = false;
+      }
+    } else {
+      current += char;
+      started = true;
+    }
+  }
+  if (escaped || quote) throw new Error("Argumentos com aspa ou escape não terminado");
+  if (current || started) args.push(current);
+  return args;
+}
 
 function button(label, onClick, className = "") {
   const element = document.createElement("button");
@@ -49,23 +107,32 @@ async function api(path, options = {}) {
 }
 
 function disconnect() {
+  stopLogPolling();
   state.token = "";
   sessionStorage.removeItem("sandboxlab_token");
+  $("token").value = "";
   $("console").hidden = true;
   $("auth-panel").hidden = false;
+  $("logout").hidden = true;
   text("connection-state", "Autenticação necessária");
+  $("connection-state").classList.remove("online");
+  clearError();
 }
 
 function connect() {
   $("console").hidden = false;
   $("auth-panel").hidden = true;
+  $("logout").hidden = false;
   text("connection-state", "Ligado à API local");
   $("connection-state").classList.add("online");
+  clearError();
   selectTab(state.currentTab);
 }
 
-function selectTab(name) {
+function selectTab(name, focus = false) {
+  if (!$("tab-" + name)) name = "run";
   state.currentTab = name;
+  if (name !== "jobs") stopLogPolling();
   for (const panel of document.querySelectorAll(".tab-panel")) {
     panel.hidden = panel.id !== "tab-" + name;
   }
@@ -73,8 +140,10 @@ function selectTab(name) {
     const active = tab.dataset.tab === name;
     tab.classList.toggle("active", active);
     tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+    if (active && focus) tab.focus();
   }
-  refreshTab(name).catch((error) => show("run-output", error.message));
+  refreshTab(name).catch(reportError);
 }
 
 async function refreshTab(name) {
@@ -121,7 +190,8 @@ function statusBadge(status) {
 }
 
 async function refreshJobs() {
-  const jobs = await api("/jobs");
+  // Usar a projeção sanitizada da app /web: nunca expõe caminhos do host.
+  const jobs = await api("/web/jobs");
   const selected = $("status-filter").value;
   const list = $("job-list");
   list.replaceChildren();
@@ -132,7 +202,7 @@ async function refreshJobs() {
     const select = button("", () => selectJob(job.id), "job-button");
     const title = document.createElement("span");
     title.className = "job-title";
-    title.textContent = job.request.binary;
+    title.textContent = job.profile + " — " + (job.report_id || job.id.slice(0, 12));
     const id = document.createElement("span");
     id.className = "job-id";
     id.textContent = job.id.slice(0, 12);
@@ -144,15 +214,65 @@ async function refreshJobs() {
   }
 }
 
+function stopLogPolling() {
+  const logs = state.logs;
+  logs.generation += 1;
+  logs.inFlight = false;
+  if (logs.timer !== null) {
+    clearInterval(logs.timer);
+    logs.timer = null;
+  }
+  logs.jobId = null;
+}
+
+async function pollLogs() {
+  const logs = state.logs;
+  if (!logs.jobId || !state.token || logs.inFlight) return;
+  const jobId = logs.jobId;
+  const generation = logs.generation;
+  logs.inFlight = true;
+  try {
+    const data = await api(
+      "/web/jobs/" + encodeURIComponent(jobId) +
+      "/logs?offset=" + logs.offsets.stdout,
+    );
+    if (generation !== logs.generation || jobId !== logs.jobId) return;
+    if (data.stdout) $("stdout").textContent += data.stdout;
+    if (data.stderr) $("stderr").textContent += data.stderr;
+    logs.offsets.stdout = data.offsets.stdout;
+    logs.offsets.stderr = data.offsets.stderr;
+    if (data.done || data.truncated) stopLogPolling();
+  } catch (error) {
+    if (generation === logs.generation) {
+      stopLogPolling();
+      reportError(error);
+    }
+  } finally {
+    if (generation === logs.generation) logs.inFlight = false;
+  }
+}
+
+function startLogPolling(jobId) {
+  stopLogPolling();
+  const logs = state.logs;
+  logs.jobId = jobId;
+  logs.offsets = { stdout: 0, stderr: 0 };
+  text("stdout", "");
+  text("stderr", "");
+  pollLogs();
+  logs.timer = setInterval(pollLogs, 700);
+}
+
 async function selectJob(jobId) {
-  const job = await api("/jobs/" + encodeURIComponent(jobId));
+  const job = await api("/web/jobs/" + encodeURIComponent(jobId));
   state.currentJob = job;
   $("detail-panel").hidden = false;
-  text("job-title", job.request.binary + " — " + job.status);
+  text(
+    "job-title",
+    (job.report_id || job.id) + " — " + job.profile + " — " + job.status,
+  );
   $("cancel-job").disabled = !["queued", "running"].includes(job.status);
-  const logs = await api("/web/jobs/" + encodeURIComponent(jobId) + "/logs");
-  text("stdout", logs.stdout || "");
-  text("stderr", logs.stderr || "");
+  startLogPolling(jobId);
   await refreshArtifacts();
 }
 
@@ -238,12 +358,37 @@ async function refreshAgents() {
 
 async function refreshDoctor() {
   const data = await api("/system/doctor");
+  const summary = $("system-summary");
+  summary.replaceChildren();
+  for (const [label, value] of [
+    ["Isolamento", data.isolation_level],
+    ["Aceleração VM", data.vm_accel],
+    ["VM pronta", data.vm_ready ? "sim" : "não"],
+    ["Imagem", data.vm_image || "indisponível"],
+    ["Podman", data.podman || "indisponível"],
+    ["minisign", data.minisign || "indisponível"],
+  ]) {
+    const wrapper = document.createElement("div");
+    const term = document.createElement("dt");
+    term.textContent = label;
+    const description = document.createElement("dd");
+    description.textContent = value == null ? "indisponível" : String(value);
+    wrapper.append(term, description);
+    summary.appendChild(wrapper);
+  }
   show("system-doctor-output", data);
 }
 
-function bind(id, event, handler) {
+function bind(id, event, handler, options = {}) {
   $(id).addEventListener(event, async (eventObject) => {
     eventObject.preventDefault();
+    const element = eventObject.currentTarget;
+    const control = element.tagName === "FORM"
+      ? element.querySelector("button[type='submit']")
+      : element;
+    const wasDisabled = control ? control.disabled : false;
+    if (options.lock !== false && control) control.disabled = true;
+    clearError();
     try {
       await handler(eventObject);
     } catch (error) {
@@ -254,6 +399,9 @@ function bind(id, event, handler) {
         "agent-form": "agent-output",
       }[id] || "run-output";
       show(output, { error: error.message });
+      reportError(error);
+    } finally {
+      if (options.lock !== false && control) control.disabled = wasDisabled;
     }
   });
 }
@@ -268,42 +416,87 @@ function init() {
       connect();
     } catch (error) {
       disconnect();
-      text("connection-state", error.message);
+      reportError(error);
     }
   });
-  for (const tab of document.querySelectorAll(".tab")) {
+  $("logout").addEventListener("click", () => {
+    disconnect();
+    state.currentJob = null;
+  });
+  const tabs = Array.from(document.querySelectorAll(".tab"));
+  for (const tab of tabs) {
     tab.addEventListener("click", () => selectTab(tab.dataset.tab));
+    tab.addEventListener("keydown", (event) => {
+      const current = tabs.indexOf(tab);
+      let next = null;
+      if (event.key === "ArrowRight") next = (current + 1) % tabs.length;
+      if (event.key === "ArrowLeft") next = (current - 1 + tabs.length) % tabs.length;
+      if (event.key === "Home") next = 0;
+      if (event.key === "End") next = tabs.length - 1;
+      if (next !== null) {
+        event.preventDefault();
+        selectTab(tabs[next].dataset.tab, true);
+      }
+    });
   }
 
   bind("run-form", "submit", async () => {
-    const job = await api("/jobs", {
-      method: "POST",
-      json: {
-        binary: $("run-binary").value.trim(),
-        profile: $("run-profile").value,
-        warm_pool: $("run-warm-pool").checked,
-      },
-    });
+    const optionalNumber = (id) => {
+      const value = $(id).value.trim();
+      return value === "" ? null : Number(value);
+    };
+    const body = {
+      binary: $("run-binary").value.trim(),
+      profile: $("run-profile").value,
+      args: splitArgs($("run-args").value),
+      warm_pool: $("run-warm-pool").checked,
+      monitor_syscalls: $("run-monitor").checked,
+      keep: $("run-keep").checked,
+      share_display: $("run-display").checked,
+      share_audio: $("run-audio").checked,
+      allow_weak_isolation: $("run-weak").checked,
+    };
+    const entrypoint = $("run-entrypoint").value.trim();
+    if (entrypoint) body.entrypoint = entrypoint;
+    for (const [id, key] of [
+      ["run-timeout", "timeout_s"],
+      ["run-memory", "memory_mb"],
+      ["run-cpu", "cpu_percent"],
+    ]) {
+      const value = optionalNumber(id);
+      if (value !== null) body[key] = value;
+    }
+    const network = $("run-network").value;
+    if (network) body.network = network;
+    const job = await api("/jobs", { method: "POST", json: body });
     show("run-output", job);
     await refreshJobs();
+    await selectJob(job.id);
+    selectTab("jobs");
   });
   bind("refresh", "click", refreshJobs);
   bind("status-filter", "change", refreshJobs);
   bind("cancel-job", "click", async () => {
     if (!state.currentJob) return;
-    await api("/jobs/" + encodeURIComponent(state.currentJob.id) + "/cancel", { method: "POST" });
+    await api("/web/jobs/" + encodeURIComponent(state.currentJob.id) + "/cancel", { method: "POST" });
     await selectJob(state.currentJob.id);
     await refreshJobs();
-  });
+  }, { lock: false });
   bind("artifact-form", "submit", async () => {
     if (!state.currentJob) return;
-    const name = $("artifact-name").value.trim();
-    await api("/web/jobs/" + encodeURIComponent(state.currentJob.id) + "/artifacts?name=" + encodeURIComponent(name), {
-      method: "POST",
-      headers: { "Content-Type": "application/octet-stream", "X-Artifact-Name": name },
-      body: name,
-    });
-    $("artifact-name").value = "";
+    const input = $("artifact-file");
+    const file = input.files && input.files[0];
+    if (!file) return;
+    await api(
+      "/web/jobs/" + encodeURIComponent(state.currentJob.id) +
+      "/artifacts?name=" + encodeURIComponent(file.name),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: await file.arrayBuffer(),
+      },
+    );
+    input.value = "";
     await refreshArtifacts();
   });
 
@@ -312,6 +505,9 @@ function init() {
     show("policy-output", result);
   });
   bind("policy-request", "click", async () => {
+    if ($("policy-source").value.trim()) {
+      throw new Error("Os pedidos usam a política do servidor; deixe o JSON vazio");
+    }
     const result = await api("/policy/approvals", { method: "POST", json: policyBody() });
     $("policy-id").value = result.id;
     show("policy-output", result);
@@ -354,7 +550,12 @@ function init() {
   bind("schedule-run-once", "click", async () => {
     const result = await api("/schedule/service/run-once", {
       method: "POST",
-      json: { agent: $("schedule-agent").value.trim() || null },
+      json: {
+        agent: $("schedule-agent").value.trim() || null,
+        llm: $("schedule-llm").checked,
+        system_prompt: $("schedule-system-prompt").value || null,
+        approval_id: $("schedule-approval-id").value.trim() || null,
+      },
     });
     show("schedule-output", result);
     await refreshSchedule();

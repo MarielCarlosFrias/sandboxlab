@@ -15,7 +15,11 @@
       <h1>SandboxLab</h1>
       <p class="subtitle">Execução, políticas, scheduler, subagentes e evidências numa consola.</p>
     </div>
-    <p id="connection-state" class="connection" role="status">Autenticação necessária</p>
+    <div class="header-actions">
+      <button id="logout" type="button" hidden>Terminar sessão</button>
+      <p id="connection-state" class="connection" role="status">Autenticação necessária</p>
+      <p id="global-error" class="global-error" role="alert" hidden></p>
+    </div>
   </header>
 
   <main>
@@ -54,9 +58,34 @@
                 <option value="strict">strict</option>
                 <option value="paranoico">paranoico</option>
                 <option value="vm-paranoico">vm-paranoico</option>
+                <option value="build">build</option>
+                <option value="lenient">lenient</option>
+              </select>
+              <label for="run-args">Argumentos</label>
+              <input id="run-args" placeholder="--flag valor">
+              <label for="run-entrypoint">Ponto de entrada (bundle)</label>
+              <input id="run-entrypoint" placeholder="run.sh">
+              <label for="run-timeout">Timeout (s)</label>
+              <input id="run-timeout" type="number" min="1" max="3600" placeholder="do perfil">
+              <label for="run-memory">Memória (MB)</label>
+              <input id="run-memory" type="number" min="16" placeholder="adaptativa">
+              <label for="run-cpu">CPU (%)</label>
+              <input id="run-cpu" type="number" min="1" max="100" placeholder="do perfil">
+              <label for="run-network">Rede</label>
+              <select id="run-network">
+                <option value="">do perfil</option>
+                <option value="none">none</option>
+                <option value="loopback">loopback</option>
+                <option value="proxy-log">proxy-log</option>
+                <option value="allow">allow</option>
               </select>
             </div>
+            <label class="check"><input id="run-monitor" type="checkbox"> Observar syscalls e ficheiros usados</label>
+            <label class="check"><input id="run-keep" type="checkbox"> Manter pasta temporária</label>
             <label class="check"><input id="run-warm-pool" type="checkbox"> Usar warm-pool quando o perfil for VM</label>
+            <label class="check danger-check"><input id="run-display" type="checkbox"> Partilhar sessão gráfica (ENFRAQUECE O ISOLAMENTO)</label>
+            <label class="check danger-check"><input id="run-audio" type="checkbox"> Partilhar som/microfone (ENFRAQUECE O ISOLAMENTO)</label>
+            <label class="check danger-check"><input id="run-weak" type="checkbox"> Permitir isolamento fraco (PERIGOSO)</label>
             <button type="submit">Submeter job</button>
           </form>
           <pre id="run-output" class="output" aria-live="polite"></pre>
@@ -93,8 +122,8 @@
             <h3>stderr</h3><pre id="stderr" class="output"></pre>
             <h3>Artefactos</h3>
             <form id="artifact-form" class="inline-form">
-              <label for="artifact-name">Nome</label>
-              <input id="artifact-name" required placeholder="resultado.txt">
+              <label for="artifact-file">Ficheiro</label>
+              <input id="artifact-file" type="file" required>
               <button id="upload-artifact" type="submit">Carregar</button>
             </form>
             <ul id="artifact-list"></ul>
@@ -119,6 +148,7 @@
               </div>
               <label for="policy-source">Política JSON (opcional)</label>
               <textarea id="policy-source" rows="4" placeholder='{"default_decision":"ask","rules":[]}'></textarea>
+              <p class="help">O JSON serve para avaliar. Os pedidos de aprovação usam sempre a política fixa do servidor.</p>
               <div class="button-row">
                 <button type="submit">Avaliar</button>
                 <button id="policy-request" type="button">Criar pedido</button>
@@ -161,6 +191,12 @@ RRULE:FREQ=DAILY;COUNT=1</textarea>
             </form>
             <label for="schedule-agent">Destinatário para entrega</label>
             <input id="schedule-agent" placeholder="worker">
+            <label class="check"><input id="schedule-llm" type="checkbox"> Entregar com worker LLM explícito</label>
+            <label for="schedule-system-prompt">System prompt do worker (opcional)</label>
+            <textarea id="schedule-system-prompt" rows="2"></textarea>
+            <label for="schedule-approval-id">Aprovação LLM (opcional)</label>
+            <input id="schedule-approval-id" placeholder="approval-id">
+            <p class="help">Em <code>new</code>/<code>new_once</code>, o worker LLM é necessário para executar a entrega. Em <code>this_session</code>, o destinatário já deve existir.</p>
             <div class="button-row">
               <button id="schedule-run-once" type="button">Entregar uma vez</button>
               <button id="schedule-refresh" type="button">Atualizar tarefas</button>
@@ -213,7 +249,8 @@ RRULE:FREQ=DAILY;COUNT=1</textarea>
           <section class="panel">
             <p class="eyebrow">CAPACIDADES REAIS</p><h2>Diagnóstico</h2>
             <button id="system-doctor-button" type="button">Atualizar diagnóstico</button>
-            <pre id="system-doctor-output" class="output"></pre>
+            <dl id="system-summary" class="summary-grid"></dl>
+            <details><summary>Ver resposta completa</summary><pre id="system-doctor-output" class="output"></pre></details>
           </section>
           <section class="panel">
             <p class="eyebrow">EVIDÊNCIA</p><h2>Selftest e benchmark</h2>

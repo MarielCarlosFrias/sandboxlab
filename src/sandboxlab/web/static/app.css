@@ -33,11 +33,16 @@ h1, h2, h3, p { margin-top: 0; }
 h1 { margin-bottom: 0.25rem; font-size: 1.8rem; }
 h2 { margin-bottom: 0.8rem; font-size: 1.25rem; }
 h3 { margin-top: 1.1rem; font-size: 1rem; color: var(--muted); }
-.subtitle, .eyebrow, .empty, .muted { color: var(--muted); }
+.subtitle, .eyebrow, .empty, .muted, .help { color: var(--muted); }
+.help { margin: 0.35rem 0 0.65rem; font-size: 0.8rem; }
+.help code { color: var(--text); }
 .subtitle { margin-bottom: 0; }
 .eyebrow { margin-bottom: 0.25rem; font-size: 0.7rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
 .connection { margin: 0; color: var(--warn); font-size: 0.85rem; }
 .connection.online { color: var(--good); }
+.header-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 0.35rem; text-align: right; }
+.global-error { margin: 0; max-width: 36rem; color: var(--bad); font-size: 0.82rem; }
+.check.danger-check { color: #ffb4ae; }
 
 main { width: min(1400px, 100%); margin: 0 auto; padding: clamp(0.8rem, 3vw, 2rem); }
 .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1rem; margin-bottom: 1rem; box-shadow: 0 5px 20px #0002; }
@@ -75,6 +80,11 @@ main { width: min(1400px, 100%); margin: 0 auto; padding: clamp(0.8rem, 3vw, 2re
 .status-succeeded { color: #3fb950; background: #10351e; }
 .status-failed { color: #f85149; background: #461719; }
 .status-cancelled { color: #b1a7a0; background: #302c2a; }
+.summary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem; margin: 0.8rem 0; }
+.summary-grid > div { min-width: 0; padding: 0.65rem; border: 1px solid var(--border); border-radius: 6px; background: var(--panel-alt); }
+.summary-grid dt { color: var(--muted); font-size: 0.75rem; }
+.summary-grid dd { margin: 0.2rem 0 0; overflow-wrap: anywhere; }
+details summary { cursor: pointer; color: var(--accent); }
 .detail-panel { min-width: 0; }
 .detail-panel .output { max-height: 45vh; overflow: auto; }
 .artifact-actions, .task-actions, .agent-actions { display: flex; gap: 0.45rem; flex-wrap: wrap; margin-top: 0.35rem; }
@@ -92,6 +102,7 @@ main { width: min(1400px, 100%); margin: 0 auto; padding: clamp(0.8rem, 3vw, 2re
   .tabs { flex-wrap: nowrap; overflow-x: auto; }
   .tab { white-space: nowrap; }
   .toolbar-actions { width: 100%; }
+  .summary-grid { grid-template-columns: 1fr; }
   .inline-form { align-items: stretch; flex-direction: column; }
 }
 @media (prefers-reduced-motion: no-preference) {

@@ -154,14 +154,19 @@ sandboxlab api --port 8765
 
 Abrir `http://127.0.0.1:8765/web`. A consola visual tem seis separadores:
 
-- **Executar**: submeter programa/bundle e ativar warm-pool.
-- **Jobs**: fila, stdout/stderr, cancelamento e artefactos.
+- **Executar**: submeter programa/bundle, argumentos com aspas, limites,
+  rede, monitorização, warm-pool e opções de isolamento explícitas.
+- **Jobs**: projeção sem caminhos do host, logs incrementais UTF-8,
+  cancelamento e upload/download de ficheiros.
 - **Políticas**: avaliar, criar, aprovar e consumir aprovações one-shot e ver
   auditoria.
-- **Scheduler**: criar/pausar/retomar tarefas e entregar ocorrências a um agente.
+- **Scheduler**: criar/pausar/retomar tarefas e entregar ocorrências a um agente;
+  `new`/`new_once` só executam com worker LLM explícito.
 - **Agentes**: criar subagentes, enviar mensagens e ativar worker LLM explícito.
 - **Sistema**: diagnóstico, selftest real e benchmark frio/quente.
 
+A navegação suporta rato, Tab, setas, Home e End. Os separadores têm foco e
+estado ARIA; ações longas bloqueiam o botão para evitar submissões duplicadas.
 A shell é local, mas os dados exigem o mesmo token da API, guardado em
 `<data_dir>/api_token`:
 
@@ -183,7 +188,11 @@ sandboxlab mcp
 sandboxlab gui
 ```
 
-A GUI requer PySide6 e uma sessão gráfica. O binário CLI não inclui PySide6.
+A GUI desktop requer PySide6 e uma sessão gráfica. O binário CLI não inclui
+PySide6. A janela inclui opções avançadas equivalentes à CLI, tema claro/escuro,
+F5 para atualizar o probe, Ctrl+D para alternar o tema, histórico em thread
+separada, replay, rede e tabela de syscalls. Ao fechar durante uma execução,
+solicita cancelamento e aguarda as threads auxiliares com limite de tempo.
 
 ## CI e validação
 

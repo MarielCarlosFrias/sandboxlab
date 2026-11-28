@@ -99,7 +99,7 @@ host.
 
 ## Limites verificados nesta máquina
 
-- Pipeline global final: **641 testes passados e 6 skips**, wheel e sdist
+- Pipeline global final: **652 testes passados e 6 skips**, wheel e sdist
   construídos com sucesso.
 - Kernel minimalista: selftest 12/12, Python/bundle reais, memória de pico
   observada cerca de 80 MB.

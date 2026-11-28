@@ -10,20 +10,22 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QColor, QFontDatabase
+from PySide6.QtCore import QObject, QSettings, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFontDatabase
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
     QFileDialog,
     QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
     QMainWindow,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSlider,
@@ -63,6 +65,17 @@ class ProbeWorker(QObject):
         self.probe_ready.emit(get_capabilities(refresh=self._refresh))
 
 
+class HistoryWorker(QObject):
+    """Carrega o histórico fora da thread da interface."""
+
+    loaded = Signal(object)
+
+    def run(self) -> None:
+        from ..report.store import list_runs
+
+        self.loaded.emit(list_runs(200))
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -75,6 +88,8 @@ class MainWindow(QMainWindow):
         self._run_worker: RunWorker | None = None
         self._probe_thread: QThread | None = None
         self._probe_worker: ProbeWorker | None = None
+        self._history_thread: QThread | None = None
+        self._history_worker: HistoryWorker | None = None
         self._last_report = None
 
         tabs = QTabWidget()
@@ -84,9 +99,12 @@ class MainWindow(QMainWindow):
         tabs.addTab(self._build_system_tab(), "Sistema")
         self.setCentralWidget(tabs)
         self.statusBar().showMessage("Pronto")
+        self._build_menu()
 
         self._load_profiles()
+        self._restore_form_state()
         self._fill_settings_table()
+        self._apply_theme()
         self._start_probe(refresh=False)
 
     # ------------------------------------------------------------------ #
@@ -209,6 +227,46 @@ class MainWindow(QMainWindow):
         self.weak_check = QCheckBox("Permitir isolamento fraco (PERIGOSO)")
         form.addRow("", self.weak_check)
 
+        self.danger_banner = QLabel("")
+        self.danger_banner.setWordWrap(True)
+        self.danger_banner.setVisible(False)
+        form.addRow("", self.danger_banner)
+        for check in (self.audio_check, self.display_check, self.weak_check):
+            check.toggled.connect(self._update_danger_banner)
+
+        # Paridade com a CLI: opções avançadas escondidas por omissão para
+        # não sobrecarregar o formulário principal.
+        self._advanced_group = QGroupBox("Opções avançadas (como na CLI)")
+        self._advanced_group.setCheckable(True)
+        self._advanced_group.setChecked(False)
+        adv = QFormLayout(self._advanced_group)
+        self.network_combo = QComboBox()
+        self.network_combo.addItems(
+            ["(do perfil)", "none", "loopback", "proxy-log", "allow"]
+        )
+        adv.addRow("Rede:", self.network_combo)
+        self.processes_spin = QSpinBox()
+        self.processes_spin.setRange(0, 4096)
+        self.processes_spin.setToolTip("0 = usar o valor do perfil.")
+        adv.addRow("Máx. processos:", self.processes_spin)
+        self.interpreter_edit = QLineEdit()
+        self.interpreter_edit.setPlaceholderText("ex.: /usr/bin/python3")
+        adv.addRow("Interpretador:", self.interpreter_edit)
+        self.writable_edit = QLineEdit()
+        self.writable_edit.setPlaceholderText(
+            "caminhos do host graváveis, separados por ; (perfil build)"
+        )
+        adv.addRow("Pastas graváveis:", self.writable_edit)
+        self.fields_edit = QLineEdit()
+        self.fields_edit.setPlaceholderText("ex.: result,files,syscalls_blocked")
+        adv.addRow("Campos do relatório:", self.fields_edit)
+        self.warm_check = QCheckBox("Reutilizar VM pré-iniciada (warm-pool)")
+        adv.addRow("", self.warm_check)
+        self.detail_combo = QComboBox()
+        self.detail_combo.addItems(["normal", "brief", "full"])
+        adv.addRow("Detalhe do relatório:", self.detail_combo)
+        form.addRow(self._advanced_group)
+
         buttons = QHBoxLayout()
         self.run_button = QPushButton("Executar no sandbox")
         self.run_button.setDefault(True)
@@ -278,6 +336,31 @@ class MainWindow(QMainWindow):
     def _on_memory_changed(self, v: int) -> None:
         self.memory_label.setText(f"{v} MB" if v else "0 (adaptativa)")
 
+    def _update_danger_banner(self, _checked: bool = False) -> None:
+        """Aviso persistente (não modal) quando o isolamento é enfraquecido."""
+        active = [
+            label
+            for label, check in (
+                ("sessão gráfica partilhada", self.display_check),
+                ("dispositivo de som partilhado", self.audio_check),
+                ("isolamento fraco permitido", self.weak_check),
+            )
+            if check.isChecked()
+        ]
+        if active:
+            self.danger_banner.setText(
+                "⚠ ENFRAQUECE O ISOLAMENTO: " + ", ".join(active) + "."
+            )
+            self.danger_banner.setStyleSheet(
+                "color: #c62828; font-weight: bold; border: 1px solid #c62828; "
+                "border-radius: 4px; padding: 4px;"
+            )
+            self.danger_banner.setVisible(True)
+        else:
+            self.danger_banner.clear()
+            self.danger_banner.setStyleSheet("")
+            self.danger_banner.setVisible(False)
+
     def _adaptive_memory(self, caps) -> int:
         """Slider max = 75% da RAM; default = 25% do disponível (§8)."""
         ceiling = max(256, int((caps.ram_total_mb or 4096) * 0.75))
@@ -285,6 +368,12 @@ class MainWindow(QMainWindow):
         return min(ceiling, default) or 512
 
     def _start_probe(self, refresh: bool) -> None:
+        # «Re-sondar» não pode deixar threads órfãs (mesma guarda do run).
+        previous = getattr(self, "_probe_thread", None)
+        if previous is not None and previous.isRunning():
+            QApplication.processEvents()
+            previous.quit()
+            previous.wait(3000)
         self._probe_thread = QThread(self)
         self._probe_worker = ProbeWorker(refresh)
         self._probe_worker.moveToThread(self._probe_thread)
@@ -352,9 +441,36 @@ class MainWindow(QMainWindow):
         entry = self.entrypoint_edit.text().strip()
         if entry:
             req_kwargs["entrypoint"] = entry
+        if self._advanced_group.isChecked():
+            network = self.network_combo.currentText()
+            if network != "(do perfil)":
+                req_kwargs["network"] = network
+            processes = self.processes_spin.value()
+            if processes:
+                req_kwargs["max_processes"] = processes
+            interpreter = self.interpreter_edit.text().strip()
+            if interpreter:
+                req_kwargs["interpreter"] = interpreter
+            writable = [
+                p.strip() for p in self.writable_edit.text().split(";") if p.strip()
+            ]
+            if writable:
+                req_kwargs["fs_writable_paths"] = writable
+            fields = [
+                f.strip() for f in self.fields_edit.text().split(",") if f.strip()
+            ]
+            if fields:
+                req_kwargs["fields"] = fields
+            req_kwargs["warm_pool"] = self.warm_check.isChecked()
+            req_kwargs["detail"] = self.detail_combo.currentText()
         if self.light_mode:
             req_kwargs["detail"] = "brief"
             req_kwargs["light"] = True  # core-level light: no heavy monitors
+
+        # Permite «repetir última execução» sem reconstruir o pedido.
+        self._last_request_kwargs = {
+            k: v for k, v in req_kwargs.items() if k != "cancel_event"
+        }
 
         self.run_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
@@ -372,6 +488,7 @@ class MainWindow(QMainWindow):
 
         self._run_id = uuid.uuid4().hex[:12]
         self._log_offsets = {"stdout": 0, "stderr": 0}
+        self._log_partial = {"stdout": b"", "stderr": b""}
         self.stdout_text.clear()
         self.stderr_text.clear()
         self._log_timer = QTimer(self)
@@ -414,6 +531,11 @@ class MainWindow(QMainWindow):
             log_timer.stop()
         try:
             self._follow_log()  # the last lines
+            partial = getattr(self, "_log_partial", {})
+            for stream, data in partial.items():
+                if data:
+                    self._append_log_line(stream, data)
+            self._log_partial = {"stdout": b"", "stderr": b""}
         except OSError:
             # read-only/absent data dir: nothing to follow — never crash
             pass
@@ -429,23 +551,45 @@ class MainWindow(QMainWindow):
             f"A executar no sandbox… {self._elapsed_s:.0f} s (timeout {limit})"
         )
 
+    @staticmethod
+    def _read_log_bytes(path, offset: int) -> tuple[bytes, int]:
+        """Ler bytes novos sem decodificar: evita partir caracteres UTF-8."""
+        try:
+            with path.open("rb") as fh:
+                fh.seek(offset)
+                data = fh.read(200_000)
+                return data, fh.tell()
+        except OSError:
+            return b"", offset
+
+    def _append_log_line(self, stream: str, data: bytes) -> None:
+        text = data.decode("utf-8", errors="replace")
+        widget = self.stdout_text if stream == "stdout" else self.stderr_text
+        widget.appendPlainText(text)
+        widget.moveCursor(widget.textCursor().End)
+
     def _follow_log(self) -> None:
-        """Show the output as it is produced (D40)."""
-        from ..core.runlog import stderr_path, stdout_path, tail
+        """Mostrar a saída em direto sem juntar linhas parciais (D40)."""
+        from ..core.runlog import stderr_path, stdout_path
 
         run_id = getattr(self, "_run_id", None)
         if not run_id:
             return
         offsets = getattr(self, "_log_offsets", {"stdout": 0, "stderr": 0})
-        text, offsets["stdout"] = tail(stdout_path(run_id), offsets["stdout"])
-        if text:
-            self.stdout_text.appendPlainText(text.rstrip("\n"))
-            self.stdout_text.moveCursor(self.stdout_text.textCursor().End)
-        text, offsets["stderr"] = tail(stderr_path(run_id), offsets["stderr"])
-        if text:
-            self.stderr_text.appendPlainText(text.rstrip("\n"))
-            self.stderr_text.moveCursor(self.stderr_text.textCursor().End)
+        partial = getattr(self, "_log_partial", {"stdout": b"", "stderr": b""})
+        for stream, path in (
+            ("stdout", stdout_path(run_id)),
+            ("stderr", stderr_path(run_id)),
+        ):
+            data, offsets[stream] = self._read_log_bytes(path, offsets[stream])
+            if not data:
+                continue
+            buffer = partial[stream] + data
+            *complete, partial[stream] = buffer.split(b"\n")
+            if complete:
+                self._append_log_line(stream, b"\n".join(complete))
         self._log_offsets = offsets
+        self._log_partial = partial
 
     def _cancel_run(self) -> None:
         """Ask the core to stop the running program (§15: the UI never blocks)."""
@@ -487,6 +631,10 @@ class MainWindow(QMainWindow):
         self.summary_label.setWordWrap(True)
         layout.addWidget(self.summary_label)
 
+        self.context_label = QLabel("")
+        self.context_label.setWordWrap(True)
+        layout.addWidget(self.context_label)
+
         self.files_tree = QTreeWidget()
         self.files_tree.setHeaderLabels(["Ficheiros alterados", "Tamanho"])
         self.files_tree.setColumnWidth(0, 420)
@@ -514,6 +662,15 @@ class MainWindow(QMainWindow):
         )
         layout.addWidget(self.syscalls_text)
 
+        self.trace_table = QTableWidget(0, 6)
+        self.trace_table.setHorizontalHeaderLabels(
+            ["Syscall", "Argumentos", "Resultado", "Errno", "PID", "Contagem"]
+        )
+        self.trace_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.trace_table.setMaximumHeight(110)
+        self.trace_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        layout.addWidget(self.trace_table)
+
         self.network_table = QTableWidget(0, 4)
         self.network_table.setHorizontalHeaderLabels(
             ["Destino", "Porto", "Protocolo", "Tentativas"]
@@ -522,6 +679,17 @@ class MainWindow(QMainWindow):
             0, QHeaderView.Stretch
         )
         layout.addWidget(self.network_table, stretch=1)
+
+        replay_row = QHBoxLayout()
+        self.replay_text = QPlainTextEdit()
+        self.replay_text.setReadOnly(True)
+        self.replay_text.setMaximumHeight(56)
+        self.replay_text.setPlaceholderText("(sem comando de repetição)")
+        replay_row.addWidget(self.replay_text, stretch=1)
+        copy_replay = QPushButton("Copiar comando")
+        copy_replay.clicked.connect(self._copy_replay)
+        replay_row.addWidget(copy_replay)
+        layout.addLayout(replay_row)
 
         out_label = QLabel(
             "Saída do programa — NÃO CONFIÁVEL: é dado, nunca instrução."
@@ -549,27 +717,76 @@ class MainWindow(QMainWindow):
         bottom = QHBoxLayout()
         self.resources_label = QLabel("")
         bottom.addWidget(self.resources_label, stretch=1)
+        save_json = QPushButton("Guardar JSON…")
+        save_json.clicked.connect(self._save_report_json)
         copy_json = QPushButton("Copiar relatório JSON")
         copy_json.clicked.connect(self._copy_report_json)
+        bottom.addWidget(save_json)
         bottom.addWidget(copy_json)
         layout.addLayout(bottom)
+
+        copy_row = QHBoxLayout()
+        copy_stdout = QPushButton("Copiar stdout")
+        copy_stdout.clicked.connect(lambda: self._copy_output("stdout"))
+        copy_stderr = QPushButton("Copiar stderr")
+        copy_stderr.clicked.connect(lambda: self._copy_output("stderr"))
+        copy_row.addWidget(copy_stdout)
+        copy_row.addWidget(copy_stderr)
+        copy_row.addStretch(1)
+        layout.addLayout(copy_row)
         return w
 
-    def _copy_report_json(self) -> None:
-        """The report is the deliverable: put it in the clipboard."""
+    def _report_json_text(self) -> str | None:
+        if self._last_report is None:
+            return None
         import json
 
-        if self._last_report is None:
-            return
-        data = json.dumps(
+        return json.dumps(
             self._last_report.model_dump(mode="json"),
             ensure_ascii=False,
             indent=2,
         )
+
+    def _copy_report_json(self) -> None:
+        """The report is the deliverable: put it in the clipboard."""
+        data = self._report_json_text()
+        if data is None:
+            return
         QApplication.clipboard().setText(data)
         self.statusBar().showMessage(
             "Relatório JSON copiado para a área de transferência", 4000
         )
+
+    def _save_report_json(self) -> None:
+        data = self._report_json_text()
+        if data is None:
+            return
+        run_id = getattr(self._last_report, "run_id", "relatorio")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Guardar relatório JSON", f"{run_id}.json", "JSON (*.json)"
+        )
+        if not path:
+            return
+        try:
+            from pathlib import Path
+
+            Path(path).write_text(data, encoding="utf-8")
+        except OSError as exc:
+            self.statusBar().showMessage(f"Não consegui guardar: {exc}", 6000)
+            return
+        self.statusBar().showMessage(f"Relatório guardado em {path}", 5000)
+
+    def _copy_replay(self) -> None:
+        command = self.replay_text.toPlainText().strip()
+        if not command:
+            return
+        QApplication.clipboard().setText(command)
+        self.statusBar().showMessage("Comando de repetição copiado", 3000)
+
+    def _copy_output(self, stream: str) -> None:
+        widget = self.stdout_text if stream == "stdout" else self.stderr_text
+        QApplication.clipboard().setText(widget.toPlainText())
+        self.statusBar().showMessage(f"{stream} copiada", 3000)
 
     def _show_report(self, r) -> None:
         res = r.result
@@ -589,17 +806,32 @@ class MainWindow(QMainWindow):
                 f"risco heurístico: {_RISK_PT.get(risk, risk)}"
             ),
         ]
-        self._set_summary(lines[0], lines[1], _RISK_COLORS.get(risk, QColor("#424242")))
-        for reason in r.risk.reasons:
-            self.summary_label.setText(self.summary_label.text() + f"\n  • {reason}")
-        for warning in r.warnings:
-            self.summary_label.setText(self.summary_label.text() + f"\n  ⚠ {warning}")
+        detail_lines = list(lines)
+        detail_lines += [f"  • {reason}" for reason in r.risk.reasons]
+        detail_lines += [f"  ⚠ {warning}" for warning in r.warnings]
         if r.monitors_unavailable:
-            self.summary_label.setText(
-                self.summary_label.text()
-                + "\n  Monitores indisponíveis: "
-                + "; ".join(r.monitors_unavailable)
+            detail_lines.append(
+                "  Monitores indisponíveis: " + "; ".join(r.monitors_unavailable)
             )
+        self._set_summary(
+            detail_lines[0], detail_lines[1], _RISK_COLORS.get(risk, QColor("#424242"))
+        )
+        self.summary_label.setText("\n".join(detail_lines))
+
+        context: list[str] = [f"Rede: {r.network.mode.value}"]
+        if r.network.unavailable_reason:
+            context.append(
+                f"monitor de rede indisponível: {r.network.unavailable_reason}"
+            )
+        if r.vm:
+            context.append(
+                f"VM: {r.vm.get('image_version', '?')} — boot "
+                f"{r.vm.get('boot_ms', '?')} ms"
+            )
+        context.append(f"código SandboxLab: {r.sandboxlab_exit_code}")
+        if r.error:
+            context.append(f"erro: {r.error}")
+        self.context_label.setText(" · ".join(context))
 
         self.files_tree.clear()
         groups = (
@@ -654,6 +886,25 @@ class MainWindow(QMainWindow):
             parts += [f"  • {x}" for x in r.syscalls_executed]
         self.syscalls_text.setPlainText("\n".join(parts))
 
+        self.trace_table.setRowCount(0)
+        for record in r.syscalls_trace:
+            row = self.trace_table.rowCount()
+            self.trace_table.insertRow(row)
+            values = [
+                record.name,
+                record.args,
+                str(record.result) if record.result is not None else "",
+                record.errno or "",
+                str(record.pid) if record.pid is not None else "",
+                str(record.count),
+            ]
+            for col, value in enumerate(values):
+                self.trace_table.setItem(row, col, QTableWidgetItem(value))
+        if r.syscalls_trace_truncated:
+            row = self.trace_table.rowCount()
+            self.trace_table.insertRow(row)
+            self.trace_table.setItem(row, 0, QTableWidgetItem("… lista truncada"))
+
         self.network_table.setRowCount(0)
         for a in r.network.attempts:
             row = self.network_table.rowCount()
@@ -669,6 +920,13 @@ class MainWindow(QMainWindow):
             f"{r.resources.processes} processo(s) · "
             f"syscalls bloqueadas: {len(r.syscalls_blocked)}"
         )
+        replay = getattr(r, "replay", None)
+        command = ""
+        if replay is not None:
+            command = replay.replay or " ".join(replay.command)
+            if replay.binary_sha256:
+                command += f"\n# sha256 do programa: {replay.binary_sha256}"
+        self.replay_text.setPlainText(command)
         self.stdout_text.setPlainText(r.output.stdout)
         self.stderr_text.setPlainText(r.output.stderr)
         if r.output.truncated:
@@ -685,14 +943,21 @@ class MainWindow(QMainWindow):
         w = QWidget()
         layout = QVBoxLayout(w)
         buttons = QHBoxLayout()
-        refresh = QPushButton("Atualizar")
-        refresh.clicked.connect(self._refresh_history)
+        self.refresh_history_btn = QPushButton("Atualizar")
+        self.refresh_history_btn.clicked.connect(self._start_history_refresh)
         open_btn = QPushButton("Abrir relatório selecionado")
         open_btn.clicked.connect(self._open_selected_run)
-        buttons.addWidget(refresh)
+        buttons.addWidget(self.refresh_history_btn)
         buttons.addWidget(open_btn)
         buttons.addStretch(1)
         layout.addLayout(buttons)
+
+        self.history_search = QLineEdit()
+        self.history_search.setPlaceholderText(
+            "Filtrar por run_id, programa, perfil ou risco…"
+        )
+        self.history_search.textChanged.connect(self._apply_history_filter)
+        layout.addWidget(self.history_search)
 
         self.history_table = QTableWidget(0, 6)
         self.history_table.setHorizontalHeaderLabels(
@@ -705,17 +970,16 @@ class MainWindow(QMainWindow):
             QTableWidget.SelectionBehavior.SelectRows
         )
         self.history_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.history_table.setSortingEnabled(True)
+        self.history_table.doubleClicked.connect(self._open_selected_run)
         layout.addWidget(self.history_table)
         return w
 
-    def _refresh_history(self) -> None:
-        from ..report.store import list_runs
-
-        runs = list_runs(100)
+    def _fill_history(self, runs: list[dict]) -> None:
+        self._all_runs = runs
+        self.history_table.setSortingEnabled(False)
         self.history_table.setRowCount(0)
         for run in runs:
-            row = self.history_table.rowCount()
-            self.history_table.insertRow(row)
             values = [
                 run.get("run_id", ""),
                 (run.get("started_at", "") or "")[:19].replace("T", " "),
@@ -724,11 +988,49 @@ class MainWindow(QMainWindow):
                 str(run.get("exit_code")),
                 run.get("risk", "?"),
             ]
+            row = self.history_table.rowCount()
+            self.history_table.insertRow(row)
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 if col == 5 and value in _RISK_COLORS:
                     item.setForeground(_RISK_COLORS[value])
                 self.history_table.setItem(row, col, item)
+        self.history_table.setSortingEnabled(True)
+        self._apply_history_filter()
+
+    def _apply_history_filter(self, _text: str = "") -> None:
+        needle = self.history_search.text().strip().casefold()
+        for row in range(self.history_table.rowCount()):
+            match = not needle or any(
+                needle in (self.history_table.item(row, col).text().casefold())
+                for col in range(self.history_table.columnCount())
+                if self.history_table.item(row, col) is not None
+            )
+            self.history_table.setRowHidden(row, not match)
+
+    def _refresh_history(self) -> None:
+        """Versão síncrona (usada no fim de uma execução e nos testes)."""
+        from ..report.store import list_runs
+
+        self._fill_history(list_runs(100))
+
+    def _start_history_refresh(self) -> None:
+        """Atualizar o histórico sem bloquear a interface."""
+        thread = getattr(self, "_history_thread", None)
+        if thread is not None and thread.isRunning():
+            return
+        self.refresh_history_btn.setEnabled(False)
+        self._history_thread = QThread(self)
+        self._history_worker = HistoryWorker()
+        self._history_worker.moveToThread(self._history_thread)
+        self._history_thread.started.connect(self._history_worker.run)
+        self._history_worker.loaded.connect(self._on_history_loaded)
+        self._history_worker.loaded.connect(self._history_thread.quit)
+        self._history_thread.start()
+
+    def _on_history_loaded(self, runs: list[dict]) -> None:
+        self._fill_history(runs)
+        self.refresh_history_btn.setEnabled(True)
 
     def _open_selected_run(self) -> None:
         from ..report.store import load_report
@@ -814,6 +1116,7 @@ class MainWindow(QMainWindow):
 
     def _toggle_light(self, checked: bool) -> None:
         self.light_mode = checked
+        self._apply_theme()
 
     # --- settings --------------------------------------------------------
     def _fill_settings_table(self) -> None:
@@ -874,28 +1177,147 @@ class MainWindow(QMainWindow):
             self.probe_table.setItem(row, 1, QTableWidgetItem(mark))
 
     # ------------------------------------------------------------------ #
-    def closeEvent(self, event) -> None:
-        """Stop workers deterministically before closing.
+    # Menu, atalhos, persistência e tema
+    # ------------------------------------------------------------------ #
+    def _build_menu(self) -> None:
+        bar = self.menuBar()
+        run_menu = bar.addMenu("&Execução")
+        for label, shortcut, callback in (
+            ("&Executar", "Ctrl+Return", self._start_run),
+            ("&Cancelar", "Esc", self._cancel_run),
+            ("&Repetir última execução", "Ctrl+R", self._repeat_last_run),
+        ):
+            action = QAction(label, self)
+            action.setShortcut(shortcut)
+            action.triggered.connect(callback)
+            run_menu.addAction(action)
+        help_menu = bar.addMenu("&Ajuda")
+        action = QAction("&Sobre o SandboxLab", self)
+        action.triggered.connect(self._show_about)
+        help_menu.addAction(action)
 
-        `quit()` only stops a thread's event loop — the call itself is
-        DELIVERED by the event loop. Without processing events, queued
-        quit()s never run (off-screen tests, headless runs), so we:
-        1. process events to deliver pending signals/quits,
-        2. quit + wait each thread with a bounded deadline,
-        3. report (never silently) what refused to stop.
+    def _repeat_last_run(self) -> None:
+        kwargs = getattr(self, "_last_request_kwargs", None)
+        if not kwargs:
+            self.statusBar().showMessage(
+                "Ainda não houve uma execução nesta sessão.", 3000
+            )
+            return
+        self.binary_edit.setText(str(kwargs.get("binary", "")))
+        self.entrypoint_edit.setText(str(kwargs.get("entrypoint") or ""))
+        self.args_edit.setText(" ".join(kwargs.get("args") or []))
+        profile = kwargs.get("profile")
+        if profile:
+            index = self.profile_combo.findText(str(profile))
+            if index >= 0:
+                self.profile_combo.setCurrentIndex(index)
+        if kwargs.get("timeout_s"):
+            self.timeout_spin.setValue(int(kwargs["timeout_s"]))
+        self._start_run()
+
+    @staticmethod
+    def _show_about() -> None:
+        from .. import __version__
+
+        QMessageBox.about(
+            None,
+            "SandboxLab",
+            f"SandboxLab {__version__}\n\n"
+            "Sandbox leve e descartável. O relatório nunca declara um "
+            "programa «seguro» — dá apenas evidências.\n\n"
+            "Documentação: docs/USAGE.md",
+        )
+
+    @staticmethod
+    def _settings() -> QSettings:
+        return QSettings("SandboxLab", "SandboxLab")
+
+    def _save_form_state(self) -> None:
+        """Guardar apenas campos não perigosos entre sessões."""
+        settings = self._settings()
+        settings.setValue("binary", self.binary_edit.text())
+        settings.setValue("entrypoint", self.entrypoint_edit.text())
+        settings.setValue("profile", self.profile_combo.currentText())
+        settings.setValue("timeout_s", self.timeout_spin.value())
+        settings.sync()
+
+    def _restore_form_state(self) -> None:
+        settings = self._settings()
+        self.binary_edit.setText(settings.value("binary", "", type=str))
+        self.entrypoint_edit.setText(settings.value("entrypoint", "", type=str))
+        profile = settings.value("profile", "", type=str)
+        if profile:
+            index = self.profile_combo.findText(profile)
+            if index >= 0:
+                self.profile_combo.setCurrentIndex(index)
+        timeout = settings.value("timeout_s", 0, type=int)
+        self.timeout_spin.setValue(timeout if 0 <= timeout <= 3600 else 0)
+
+    def _apply_theme(self) -> None:
+        """Tema escuro alinhado com a consola web; modo leve não o aplica."""
+        if self.light_mode:
+            self.setStyleSheet("")
+            return
+        self.setStyleSheet(
+            """
+            QWidget { background: #0d1117; color: #e6edf3; }
+            QTabWidget::pane { border: 1px solid #30363d; }
+            QTabBar::tab { background: #161b22; color: #8b949e;
+                           padding: 6px 12px; border: 1px solid #30363d; }
+            QTabBar::tab:selected { background: #1c2330; color: #e6edf3;
+                                    border-bottom-color: #58a6ff; }
+            QTableWidget, QTreeWidget, QPlainTextEdit, QListWidget {
+                background: #0b0f14; color: #e6edf3;
+                border: 1px solid #30363d; border-radius: 4px; }
+            QLineEdit, QSpinBox, QComboBox {
+                background: #0b0f14; color: #e6edf3;
+                border: 1px solid #30363d; border-radius: 4px; padding: 2px 4px; }
+            QPushButton { background: #21262d; color: #e6edf3;
+                          border: 1px solid #30363d; border-radius: 4px;
+                          padding: 4px 8px; }
+            QPushButton:disabled { color: #8b949e; }
+            QGroupBox { border: 1px solid #30363d; border-radius: 4px;
+                        margin-top: 8px; }
+            QGroupBox::title { subcontrol-origin: margin; left: 8px; }
+            QStatusBar { color: #8b949e; }
+            """
+        )
+
+    def _stop_qthread(self, thread) -> None:
+        """Parar uma QThread com prazo; avisar se não obedecer."""
+        if thread is None or not thread.isRunning():
+            return
+        QApplication.processEvents()  # entrega os quit() em fila
+        thread.quit()
+        if not thread.wait(2000):
+            print(
+                "SandboxLab: aviso — uma thread auxiliar não parou a tempo; "
+                "o relatório da execução pode ficar incompleto.",
+                flush=True,
+            )
+
+    def closeEvent(self, event) -> None:
+        """Pedir cancelamento e parar todas as threads antes de fechar.
+
+        `QThread.quit()` só para o event loop: NÃO interrompe a chamada
+        bloqueante do worker. Por isso o cancel_event é sinalizado primeiro.
         """
-        deadline_ms = 10_000
-        for thread in (self._run_thread, self._probe_thread):
-            if thread is None:
+        cancel = getattr(self, "_cancel", None)
+        if cancel is not None:
+            cancel.set()
+        for timer in (getattr(self, "_timer", None), getattr(self, "_log_timer", None)):
+            if timer is not None:
+                timer.stop()
+        seen: set[int] = set()
+        for thread in (
+            getattr(self, "_run_thread", None),
+            getattr(self, "_run_thread_before", None),
+            getattr(self, "_probe_thread", None),
+            getattr(self, "_history_thread", None),
+        ):
+            if thread is None or id(thread) in seen:
                 continue
-            if thread.isRunning():
-                QApplication.processEvents()
-                thread.quit()
-                if not thread.wait(deadline_ms):
-                    print(
-                        "SandboxLab: aviso — uma thread auxiliar não parou "
-                        "a tempo; o relatório da execução pode ficar "
-                        "incompleto.",
-                        flush=True,
-                    )
+            seen.add(id(thread))
+            self._stop_qthread(thread)
+        self._save_form_state()
         super().closeEvent(event)

@@ -159,7 +159,10 @@ sandboxlab vm selftest      # 12 verificações: execução, isolamento, fugas e
 Depois de `sandboxlab api --port 8765`, abrir `http://127.0.0.1:8765/web`.
 A consola visual inclui separadores para Executar, Jobs, Políticas, Scheduler,
 Agentes e Sistema, incluindo aprovações one-shot, entrega RRULE, subagentes
-LLM, selftest e benchmarks frio/quente. O token é o mesmo da API.
+LLM, selftest e benchmarks frio/quente. Tem logs incrementais, artefactos de
+ficheiros, navegação por teclado, resumo de capacidades e opções de execução
+avançadas. A GUI desktop também inclui tema, histórico e replay. O token é o
+mesmo da API.
 
 ## Capacidades avançadas
 
