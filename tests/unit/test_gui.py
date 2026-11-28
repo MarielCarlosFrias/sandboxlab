@@ -193,7 +193,88 @@ def test_result_tab_separates_live_output_and_diagnostics(window):
     ]
     assert [
         window.diagnostic_tabs.tabText(i) for i in range(window.diagnostic_tabs.count())
-    ] == ["Ficheiros", "Syscalls", "Rede", "Replay"]
+    ] == ["Ficheiros", "Syscalls", "Rede", "Replay", "Comparação"]
+
+
+def test_comparison_result_opens_diagnostic_page(window):
+    window._on_comparison(
+        {
+            "left_run_id": "base1",
+            "right_run_id": "new2",
+            "classification": "changed",
+            "complete": True,
+            "identical": False,
+        }
+    )
+    assert window.centralWidget().currentIndex() == 1
+    assert window.result_tabs.currentIndex() == 1
+    assert window.diagnostic_tabs.currentWidget() is window.comparison_page
+    assert "changed" in window.comparison_summary.text()
+    assert "não prova de reprodutibilidade" in window.comparison_summary.text()
+    assert '"left_run_id": "base1"' in window.comparison_text.toPlainText()
+
+
+def test_comparison_worker_emits_structured_result(qapp, monkeypatch):
+    from sandboxlab.gui.main_window import ComparisonWorker
+
+    monkeypatch.setattr(
+        "sandboxlab.report.store.load_report", lambda run_id: {"run_id": run_id}
+    )
+
+    def compare(left, right):
+        return {
+            "left_run_id": left["run_id"],
+            "right_run_id": right["run_id"],
+            "classification": "identical",
+            "complete": True,
+        }
+
+    monkeypatch.setattr("sandboxlab.core.analysis.compare_reports", compare)
+    worker = ComparisonWorker("base1", "new2")
+    compared = []
+    failures = []
+    worker.compared.connect(compared.append)
+    worker.failed.connect(failures.append)
+    worker.run()
+    assert not failures
+    assert compared[0]["classification"] == "identical"
+    assert compared[0]["left_run_id"] == "base1"
+    assert compared[0]["right_run_id"] == "new2"
+
+
+def test_history_requires_exactly_two_runs_for_comparison(window):
+    from PySide6.QtCore import QItemSelectionModel
+
+    window._fill_history(
+        [
+            {
+                "run_id": "run1",
+                "started_at": "2026-01-01T00:00:00Z",
+                "binary": "/x/a",
+                "profile": "strict",
+                "exit_code": 0,
+                "risk": "low",
+            },
+            {
+                "run_id": "run2",
+                "started_at": "2026-01-02T00:00:00Z",
+                "binary": "/x/a",
+                "profile": "strict",
+                "exit_code": 0,
+                "risk": "low",
+            },
+        ]
+    )
+    model = window.history_table.selectionModel()
+    for row in (0, 1):
+        model.select(
+            window.history_table.model().index(row, 0),
+            QItemSelectionModel.SelectionFlag.Select
+            | QItemSelectionModel.SelectionFlag.Rows,
+        )
+    window._update_compare_selection()
+    assert len(window._selected_run_ids()) == 2
+    assert window.compare_history_btn.isEnabled()
 
 
 def test_run_failure_is_visible_in_result_tab(window):

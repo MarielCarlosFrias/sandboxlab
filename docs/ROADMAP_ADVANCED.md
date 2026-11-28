@@ -82,6 +82,13 @@ negativos, documentação e evidência real no ambiente aplicável.
     e executado localmente. Windows/WSL/WHPX e CI remoto continuam sem
     evidência por não existir host/remote configurado.
 
+11. **Análise e quality gates — CONCLUÍDO:** comparação estruturada de duas
+    execuções com hashes, diffs e evidência incompleta explícita; verificação
+    pós-hoc de exit/risco/rede/ficheiros/syscalls/recursos na CLI e API.
+    Comparação no Histórico da GUI com worker em background. Evidência: 712
+    testes passados e 6 skips, incluindo runs Linux reais, truncamento, inputs
+    hostis e quality gates. Detalhes em docs/ANALYSIS.md.
+
 ## Baseline
 
 - Commit base: `e2b8ee0` em `master`.

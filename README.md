@@ -164,6 +164,18 @@ ficheiros, navegação por teclado, resumo de capacidades e opções de execuç�
 avançadas. A GUI desktop abre Resultado/Saída ao vivo durante a execução e
 inclui Diagnóstico, tema, histórico e replay. O token é o mesmo da API.
 
+## Análise e quality gates
+
+```bash
+sandboxlab runs compare BASE_ID NEW_ID --json
+sandboxlab runs verify NEW_ID --require-exit 0 --max-risk low --forbid-network --json
+```
+
+Compara saída, ficheiros, rede e syscalls sem declarar reprodutibilidade
+indevida. A verificação pós-execução devolve exit 1 quando uma regra falha,
+para CI e agentes. Na GUI, selecione duas execuções no Histórico e use
+**Comparar 2 execuções**. Ver [docs/ANALYSIS.md](<docs/ANALYSIS.md>).
+
 ## Capacidades avançadas
 
 ```bash

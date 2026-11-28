@@ -76,6 +76,29 @@ class HistoryWorker(QObject):
         self.loaded.emit(list_runs(200))
 
 
+class ComparisonWorker(QObject):
+    """Compara duas execuções fora da thread da interface."""
+
+    compared = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, left: str, right: str, parent=None) -> None:
+        super().__init__(parent)
+        self._left = left
+        self._right = right
+
+    def run(self) -> None:
+        from ..core.analysis import compare_reports
+        from ..report.store import load_report
+
+        try:
+            result = compare_reports(load_report(self._left), load_report(self._right))
+        except Exception as exc:  # noqa: BLE001 -- convertido em erro da UI
+            self.failed.emit(str(exc))
+            return
+        self.compared.emit(result)
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -90,6 +113,8 @@ class MainWindow(QMainWindow):
         self._probe_worker: ProbeWorker | None = None
         self._history_thread: QThread | None = None
         self._history_worker: HistoryWorker | None = None
+        self._compare_thread: QThread | None = None
+        self._compare_worker: ComparisonWorker | None = None
         self._last_report = None
 
         tabs = QTabWidget()
@@ -458,6 +483,10 @@ class MainWindow(QMainWindow):
         self.network_table.setRowCount(0)
         self.syscalls_text.clear()
         self.replay_text.clear()
+        self.comparison_text.clear()
+        self.comparison_summary.setText(
+            "Selecione duas execuções no Histórico e clique Comparar."
+        )
         self._show_result_output()
 
     def _start_run(self) -> None:
@@ -841,6 +870,27 @@ class MainWindow(QMainWindow):
         copy_replay.clicked.connect(self._copy_replay)
         replay_layout.addWidget(copy_replay)
         self.diagnostic_tabs.addTab(replay_page, "Replay")
+
+        comparison_page = QWidget()
+        self.comparison_page = comparison_page
+        comparison_layout = QVBoxLayout(comparison_page)
+        self.comparison_summary = QLabel(
+            "Selecione duas execuções no Histórico e clique Comparar."
+        )
+        self.comparison_summary.setTextFormat(Qt.PlainText)
+        self.comparison_summary.setWordWrap(True)
+        comparison_layout.addWidget(self.comparison_summary)
+        self.comparison_text = QPlainTextEdit()
+        self.comparison_text.setReadOnly(True)
+        self.comparison_text.setFont(mono)
+        self.comparison_text.setPlaceholderText(
+            "A comparação não prova reprodutibilidade nem segurança."
+        )
+        comparison_layout.addWidget(self.comparison_text, stretch=1)
+        copy_comparison = QPushButton("Copiar comparação JSON")
+        copy_comparison.clicked.connect(self._copy_comparison)
+        comparison_layout.addWidget(copy_comparison)
+        self.diagnostic_tabs.addTab(comparison_page, "Comparação")
         self.result_tabs.addTab(diagnostic_page, "Diagnóstico")
 
         report_actions = QHBoxLayout()
@@ -1120,8 +1170,12 @@ class MainWindow(QMainWindow):
         self.refresh_history_btn.clicked.connect(self._start_history_refresh)
         open_btn = QPushButton("Abrir relatório selecionado")
         open_btn.clicked.connect(self._open_selected_run)
+        self.compare_history_btn = QPushButton("Comparar 2 execuções")
+        self.compare_history_btn.setEnabled(False)
+        self.compare_history_btn.clicked.connect(self._compare_selected_runs)
         buttons.addWidget(self.refresh_history_btn)
         buttons.addWidget(open_btn)
+        buttons.addWidget(self.compare_history_btn)
         buttons.addStretch(1)
         layout.addLayout(buttons)
 
@@ -1142,6 +1196,10 @@ class MainWindow(QMainWindow):
         self.history_table.setSelectionBehavior(
             QTableWidget.SelectionBehavior.SelectRows
         )
+        self.history_table.setSelectionMode(
+            QTableWidget.SelectionMode.ExtendedSelection
+        )
+        self.history_table.itemSelectionChanged.connect(self._update_compare_selection)
         self.history_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.history_table.setSortingEnabled(True)
         self.history_table.doubleClicked.connect(self._open_selected_run)
@@ -1204,6 +1262,73 @@ class MainWindow(QMainWindow):
     def _on_history_loaded(self, runs: list[dict]) -> None:
         self._fill_history(runs)
         self.refresh_history_btn.setEnabled(True)
+
+    def _selected_run_ids(self) -> list[str]:
+        rows = sorted({item.row() for item in self.history_table.selectedItems()})
+        return [
+            self.history_table.item(row, 0).text()
+            for row in rows
+            if self.history_table.item(row, 0) is not None
+        ]
+
+    def _update_compare_selection(self) -> None:
+        running = self._compare_thread is not None and self._compare_thread.isRunning()
+        self.compare_history_btn.setEnabled(
+            len(self._selected_run_ids()) == 2 and not running
+        )
+
+    def _compare_selected_runs(self) -> None:
+        run_ids = self._selected_run_ids()
+        if len(run_ids) != 2:
+            self.statusBar().showMessage(
+                "Selecione exatamente duas execuções para comparar.", 5000
+            )
+            return
+        if self._compare_thread is not None and self._compare_thread.isRunning():
+            return
+        self.compare_history_btn.setEnabled(False)
+        self.comparison_summary.setText(f"A comparar {run_ids[0]} com {run_ids[1]}…")
+        self._compare_thread = QThread(self)
+        self._compare_worker = ComparisonWorker(*run_ids)
+        self._compare_worker.moveToThread(self._compare_thread)
+        self._compare_thread.started.connect(self._compare_worker.run)
+        self._compare_worker.compared.connect(self._on_comparison)
+        self._compare_worker.failed.connect(self._on_comparison_failed)
+        self._compare_worker.compared.connect(self._compare_thread.quit)
+        self._compare_worker.failed.connect(self._compare_thread.quit)
+        self._compare_thread.start()
+
+    def _on_comparison(self, result: dict) -> None:
+        import json
+
+        self.comparison_summary.setText(
+            f"{result['left_run_id']} ↔ {result['right_run_id']} — "
+            f"{result['classification']} · complete={result['complete']}. "
+            "Comparação de evidências, não prova de reprodutibilidade."
+        )
+        self.comparison_text.setPlainText(
+            json.dumps(result, ensure_ascii=False, indent=2)
+        )
+        self.compare_history_btn.setEnabled(True)
+        self.result_tabs.setCurrentIndex(1)
+        self.diagnostic_tabs.setCurrentWidget(self.comparison_page)
+        tabs = self.centralWidget()
+        if isinstance(tabs, QTabWidget):
+            tabs.setCurrentIndex(1)
+
+    def _on_comparison_failed(self, message: str) -> None:
+        self.comparison_summary.setText(f"Falha na comparação: {message}")
+        self.compare_history_btn.setEnabled(True)
+        self.statusBar().showMessage(f"Falha na comparação: {message}", 6000)
+
+    def _copy_comparison(self) -> None:
+        data = self.comparison_text.toPlainText()
+        if not data:
+            return
+        QApplication.clipboard().setText(data)
+        self.statusBar().showMessage(
+            "Comparação copiada para a área de transferência", 4000
+        )
 
     def _open_selected_run(self) -> None:
         from ..report.store import load_report
@@ -1487,6 +1612,7 @@ class MainWindow(QMainWindow):
             getattr(self, "_run_thread_before", None),
             getattr(self, "_probe_thread", None),
             getattr(self, "_history_thread", None),
+            getattr(self, "_compare_thread", None),
         ):
             if thread is None or id(thread) in seen:
                 continue

@@ -219,6 +219,20 @@ WSL configurado; não são executados nativamente pelo Windows.
 A integração offscreen executa um binário Linux real e comprova que a primeira
 linha de stdout aparece antes de o processo terminar.
 
+## Comparação e quality gates
+
+```bash
+sandboxlab runs compare BASE_ID NEW_ID --json
+sandboxlab runs verify NEW_ID --require-exit 0 --max-risk low \
+  --forbid-network --forbid-file-changes --json
+```
+
+A comparação também aceita ficheiros `report.json` e sinaliza evidência
+truncada como incompleta. A verificação é pós-hoc: exit 0 se todas as regras
+passarem, exit 1 se falharem. Na GUI desktop, selecione duas execuções no
+Histórico e clique **Comparar 2 execuções**. Detalhes e API em
+[ANALYSIS.md](<ANALYSIS.md>).
+
 ## CI e validação
 
 ```bash

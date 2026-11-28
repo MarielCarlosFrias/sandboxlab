@@ -97,9 +97,20 @@ suportam essas áreas. A consola aplica CSP, `X-Content-Type-Options`,
 são streaming com limites; downloads verificam SHA-256 e não expõem caminhos do
 host.
 
+## Análise e quality gates
+
+`runs compare` produz `sandboxlab.comparison/v1` com hashes de saída, diffs de
+ficheiros, rede, syscalls, risco, isolamento e recursos. Truncamento/schema
+divergente marca `incomplete`; `identical` exige pedido, comportamento e
+cobertura completa, sem alegar reprodutibilidade. `runs verify` produz
+`sandboxlab.verification/v1` com regras pós-hoc de exit, risco, rede, ficheiros,
+syscalls, duração e memória. A API autenticada expõe `/runs/compare` e
+`/runs/{id}/verify` apenas para run IDs. A GUI compara duas execuções em
+background e apresenta o JSON em Resultado → Diagnóstico → Comparação.
+
 ## Limites verificados nesta máquina
 
-- Pipeline global final: **661 testes passados e 6 skips**, wheel e sdist
+- Pipeline global final: **712 testes passados e 6 skips**, wheel e sdist
   construídos com sucesso.
 - Kernel minimalista: selftest 12/12, Python/bundle reais, memória de pico
   observada cerca de 80 MB.

@@ -99,6 +99,18 @@ class SystemBenchmarkRequest(BaseModel):
     include_warm_pool: bool = False
 
 
+class VerifyReportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    require_exit: int | None = None
+    max_risk: str | None = None
+    forbid_network: bool = False
+    forbid_file_changes: bool = False
+    forbid_blocked_syscalls: bool = False
+    max_duration_ms: int | None = Field(default=None, ge=0)
+    max_memory_mb: float | None = Field(default=None, ge=0)
+
+
 class ApprovalCreateRequest(PolicyEvaluationRequest):
     ttl_s: float | None = Field(default=None, gt=0, le=3600)
 
@@ -797,6 +809,32 @@ def create_app(
         from ..report.store import list_runs
 
         return list_runs(max(1, min(limit, 100)))
+
+    @app.get("/runs/compare", dependencies=[Depends(auth)])
+    def compare_runs(left: str, right: str) -> dict:
+        from ..core.analysis import compare_reports
+        from ..core.errors import SandboxLabError
+        from ..report.store import load_report
+
+        try:
+            return compare_reports(load_report(left), load_report(right))
+        except SandboxLabError as exc:
+            raise HTTPException(404, exc.message) from exc
+
+    @app.post("/runs/{run_id}/verify", dependencies=[Depends(auth)])
+    def verify_run(run_id: str, body: VerifyReportRequest) -> dict:
+        from ..core.analysis import verify_report
+        from ..core.errors import InvalidRequestError, SandboxLabError
+        from ..report.store import load_report
+
+        try:
+            report = load_report(run_id)
+        except SandboxLabError as exc:
+            raise HTTPException(404, exc.message) from exc
+        try:
+            return verify_report(report, **body.model_dump())
+        except InvalidRequestError as exc:
+            raise HTTPException(400, exc.message) from exc
 
     @app.get("/runs/{run_id}/report", dependencies=[Depends(auth)])
     def get_report(run_id: str) -> dict:
