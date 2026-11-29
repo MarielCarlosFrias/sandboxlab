@@ -93,6 +93,12 @@ negativos, documentação e evidência real no ambiente aplicável.
     existe; Linux rejeita PE/batch antes de executar, sem Wine/fallback.
     GUI adapta seletor e opções incompatíveis. Evidência: 719 testes passados
     e 6 skips; testes simulados Windows, sem validação Windows real neste host.
+13. **Prontidão de publicação — CONCLUÍDA:** metadados PyPI (classifiers,
+    keywords, SPDX MIT), LICENSE, --version, CHANGELOG consistente, índice de
+    docs, CONTRIBUTING, RELEASE.md, issue templates e workflow de release por
+    tag com PyPI OIDC. Evidência local: wheel+sdist built, twine check PASSED,
+    instalação real do wheel num venv limpo com run bwrap real; 727 testes
+    passados e 6 skips. PyPI/remote CI ainda não executados (sem remote).
 
 ## Baseline
 
