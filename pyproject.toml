@@ -10,6 +10,34 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 authors = [{ name = "SandboxLab contributors" }]
+keywords = [
+    "sandbox",
+    "isolation",
+    "bubblewrap",
+    "qemu",
+    "microvm",
+    "seccomp",
+    "wsl",
+    "windows-sandbox",
+    "ai-agent",
+    "report",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Security",
+    "Topic :: System :: Operating System",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+]
 dependencies = [
     "pydantic>=2.5",
     "typer>=0.9",

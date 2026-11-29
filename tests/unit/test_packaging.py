@@ -102,3 +102,43 @@ def test_pyinstaller_specs_bundle_each_guest_c_source(spec_name):
     for source in GUEST_SOURCES:
         assert (f"src/sandboxlab/vm/{source}", "sandboxlab/vm") in datas
     assert ("src/sandboxlab/web/static", "sandboxlab/web/static") in datas
+
+
+def test_wheel_metadata_is_publish_ready(distributions):
+    import tomllib
+
+    with zipfile.ZipFile(distributions["wheel"]) as wheel:
+        names = set(wheel.namelist())
+        metadata_name = next(
+            name for name in names if name.endswith(".dist-info/METADATA")
+        )
+        metadata = wheel.read(metadata_name).decode("utf-8")
+        assert any(
+            name.endswith(".dist-info/licenses/LICENSE") for name in names
+        ), "LICENSE em falta no wheel"
+
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    project = pyproject["project"]
+    assert project["license"] == "MIT"
+    assert project["keywords"]
+    assert any("POSIX :: Linux" in c for c in project["classifiers"]
+    )
+    assert any("Microsoft :: Windows" in c for c in project["classifiers"]
+    )
+    assert "License-Expression: MIT" in metadata
+    assert "Classifier: Operating System :: POSIX :: Linux" in metadata
+    assert "Classifier: Operating System :: Microsoft :: Windows" in metadata
+    assert "Keywords:" in metadata
+
+
+def test_version_is_consistent_across_package_pyproject_and_changelog():
+    import re
+    import tomllib
+
+    from sandboxlab import __version__
+
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproject["project"]["version"] == __version__
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    heading = "## [" + __version__ + "]"
+    assert heading in changelog, "CHANGELOG.md sem entrada para a versão atual"

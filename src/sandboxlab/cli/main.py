@@ -32,6 +32,18 @@ app.add_typer(_vm_app, name="vm")
 app.add_typer(_wsl_app, name="wsl")
 
 
+@app.callback(invoke_without_command=True)
+def _main(
+    version: bool = typer.Option(False, "--version", help="Mostrar a versão e sair."),
+) -> None:
+    """Opções globais da aplicação."""
+    if version:
+        from .. import __version__
+
+        typer.echo(f"sandboxlab {__version__}")
+        raise typer.Exit()
+
+
 def _fail(exc) -> None:
     """Print an error (stderr) and exit with the SandboxLab exit code."""
     typer.secho(f"Erro: {exc.message}", fg=typer.colors.RED, err=True)
