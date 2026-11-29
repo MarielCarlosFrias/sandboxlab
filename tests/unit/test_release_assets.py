@@ -39,6 +39,13 @@ def test_issue_templates_are_valid_yaml():
         assert data["body"]
 
 
+def test_readme_has_public_install_instructions():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "pip install sandboxlab" in readme
+    assert "sandboxlab[api]" in readme
+    assert "sandboxlab doctor" in readme
+
+
 def test_repo_docs_exist_and_docs_index_links_resolve():
     for name in ("CONTRIBUTING.md", "RELEASE.md", "CHANGELOG.md", "LICENSE"):
         assert (ROOT / name).is_file(), name

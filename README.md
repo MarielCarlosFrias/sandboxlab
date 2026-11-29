@@ -11,6 +11,24 @@ estruturado que humanos **e agentes de IA** conseguem consumir.
 **Guia completo de utilização:** [docs/USAGE.md](<docs/USAGE.md>).
 Inclui jobs, políticas, scheduler, subagentes, LLM, warm-pool e CI.
 
+## Instalação
+
+Do PyPI (release pública):
+
+```bash
+pip install sandboxlab          # CLI núcleo
+pip install "sandboxlab[api]"   # + API REST local e consola Web /web
+pip install "sandboxlab[gui]"   # + GUI desktop (PySide6)
+pip install "sandboxlab[mcp]"   # + servidor MCP para agentes de IA
+pip install "sandboxlab[dev]"   # + pytest, ruff, build, twine
+```
+
+Requisitos de sistema para isolamento real em Linux: `bubblewrap`, `strace`,
+`libseccomp2`; para a microVM (nível 0): KVM, `qemu-system-x86`, `mtools`,
+`dosfstools` e `minisign`. Em Windows: WSL2 para programas Linux e Windows
+Sandbox (Pro/Enterprise/Education) para `.exe`. Veja `sandboxlab probe` e
+`sandboxlab doctor` para o diagnóstico real da máquina.
+
 ## Instalação (desenvolvimento)
 
 ```bash

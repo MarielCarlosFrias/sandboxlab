@@ -113,18 +113,16 @@ def test_wheel_metadata_is_publish_ready(distributions):
             name for name in names if name.endswith(".dist-info/METADATA")
         )
         metadata = wheel.read(metadata_name).decode("utf-8")
-        assert any(
-            name.endswith(".dist-info/licenses/LICENSE") for name in names
-        ), "LICENSE em falta no wheel"
+        assert any(name.endswith(".dist-info/licenses/LICENSE") for name in names), (
+            "LICENSE em falta no wheel"
+        )
 
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     project = pyproject["project"]
     assert project["license"] == "MIT"
     assert project["keywords"]
-    assert any("POSIX :: Linux" in c for c in project["classifiers"]
-    )
-    assert any("Microsoft :: Windows" in c for c in project["classifiers"]
-    )
+    assert any("POSIX :: Linux" in c for c in project["classifiers"])
+    assert any("Microsoft :: Windows" in c for c in project["classifiers"])
     assert "License-Expression: MIT" in metadata
     assert "Classifier: Operating System :: POSIX :: Linux" in metadata
     assert "Classifier: Operating System :: Microsoft :: Windows" in metadata
@@ -132,7 +130,6 @@ def test_wheel_metadata_is_publish_ready(distributions):
 
 
 def test_version_is_consistent_across_package_pyproject_and_changelog():
-    import re
     import tomllib
 
     from sandboxlab import __version__
