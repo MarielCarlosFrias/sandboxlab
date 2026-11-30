@@ -110,7 +110,7 @@ background e apresenta o JSON em Resultado → Diagnóstico → Comparação.
 
 ## Limites verificados nesta máquina
 
-- Pipeline global final: **727 testes passados e 6 skips**, wheel e sdist
+- Pipeline global final: **738 testes passados e 6 skips**, wheel e sdist
   construídos com sucesso.
 - Kernel minimalista: selftest 12/12, Python/bundle reais, memória de pico
   observada cerca de 80 MB.

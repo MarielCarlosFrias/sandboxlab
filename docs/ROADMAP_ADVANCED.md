@@ -94,12 +94,18 @@ negativos, documentação e evidência real no ambiente aplicável.
     existe; Linux rejeita PE/batch antes de executar, sem Wine/fallback.
     GUI adapta seletor e opções incompatíveis. Evidência: 719 testes passados
     e 6 skips; testes simulados Windows, sem validação Windows real neste host.
+14. **Polimento final — CONCLUÍDO:** `vm status` mostra kernel/perfil/vsock/9p
+    do manifest; `vm install` faz refresh automático do probe; bundles
+    suportados em Windows Sandbox (read-only) e WSL2 (cópia controlada com
+    limite e sem symlinks); docs desatualizados corrigidos. Evidência: 738
+    testes passados e 6 skips, run bwrap real pós-alterações.
 13. **Prontidão de publicação — CONCLUÍDA:** metadados PyPI (classifiers,
     keywords, SPDX MIT), LICENSE, --version, CHANGELOG consistente, índice de
     docs, CONTRIBUTING, RELEASE.md, issue templates e workflow de release por
     tag com PyPI OIDC. Evidência local: wheel+sdist built, twine check PASSED,
     instalação real do wheel num venv limpo com run bwrap real; 727 testes
-    passados e 6 skips. PyPI/remote CI ainda não executados (sem remote).
+    passados e 6 skips (738 na suite final). PyPI/remote CI ainda não
+    executados (sem remote).
 
 ## Baseline
 
