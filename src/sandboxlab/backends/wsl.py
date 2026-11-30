@@ -33,7 +33,6 @@ from .base import (
     RawResult,
     RunContext,
     communicate_bounded,
-    reject_bundle,
     timeout_of,
     truncate_output,
 )
@@ -73,6 +72,31 @@ def _wsl(
         timeout=timeout_s,
         check=False,
     )
+
+
+def build_bundle_tar(root) -> bytes:
+    """Pure: tar of a bundle as bytes (regular files only, no symlinks)."""
+    import io
+    import tarfile
+    from pathlib import Path
+
+    root = Path(root)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for path in sorted(root.rglob("*")):
+            if path.is_symlink():
+                continue
+            if path.is_file():
+                tar.add(
+                    path, arcname=path.relative_to(root).as_posix(), recursive=False
+                )
+    return buf.getvalue()
+
+
+def bundle_has_symlinks(root) -> bool:
+    from pathlib import Path
+
+    return any(p.is_symlink() for p in Path(root).rglob("*"))
 
 
 def remote_available(caps: Capabilities, tool: str) -> bool:
@@ -139,8 +163,34 @@ class WslBackend:
     ) -> Report:
         # §8.3.3 program classification (host side; same bytes).
         _validate_options(req, profile)
-        reject_bundle(req)
-        kind = detect_program_kind(req.binary)
+        from ..core.bundle import check_bundle_size, detect_entrypoint, is_bundle
+
+        bundle_entry: str | None = None
+        bundle_kind = ""
+        if is_bundle(req.binary):
+            # WSL2 copies the folder into the distro's own filesystem; the
+            # Windows mount is never exposed inside the sandbox (§8.2).
+            max_bytes = getattr(settings, "max_bundle_bytes", 512 * 1024 * 1024)
+            max_files = getattr(settings, "max_bundle_files", 20_000)
+            check_bundle_size(req.binary, max_bytes=max_bytes, max_files=max_files)
+            if bundle_has_symlinks(req.binary):
+                raise InvalidRequestError(
+                    "O bundle contém ligações simbólicas; o backend WSL2 "
+                    "recusa copiá-las para a distro. Usa o backend bwrap no "
+                    "Linux (que valida os destinos) ou remove as ligações."
+                )
+            entry_rel = detect_entrypoint(req.binary, req.entrypoint)
+            bundle_entry = entry_rel.as_posix()
+            bundle_kind = detect_program_kind(req.binary / entry_rel)
+            if bundle_kind in ("pe", "batch"):
+                raise InvalidRequestError(
+                    "O ponto de entrada do bundle é um programa Windows "
+                    f"({bundle_kind}); o WSL2 corre Linux. Usa o perfil "
+                    "'windows-sandbox' num host Windows para .exe."
+                )
+            kind = bundle_kind
+        else:
+            kind = detect_program_kind(req.binary)
         if kind in ("pe", "batch"):
             # The dedicated distro has interop DISABLED (§8.2.2) — Windows
             # programs cannot be launched from inside it. This is by design.
@@ -158,7 +208,14 @@ class WslBackend:
             sandbox_dir=PurePosixPath(f"{remote}/input"),
             writable_dir=PurePosixPath(f"{remote}/work"),
         )
-        ctx.extra["program_argv"] = program_argv(kind, req)
+        if bundle_entry:
+            ctx.extra["program_argv"] = program_argv(
+                bundle_kind, req, entry=f"/sandbox/bundle/{bundle_entry}"
+            )
+            ctx.extra["chdir"] = "/sandbox/bundle"
+            ctx.extra["bundle_entry"] = bundle_entry
+        else:
+            ctx.extra["program_argv"] = program_argv(kind, req)
 
         try:
             self._setup_dirs(ctx)
@@ -199,6 +256,9 @@ class WslBackend:
 
     def _push(self, req: RunRequest, ctx: RunContext) -> None:
         """Copy program + inputs INTO the distro (controlled copy, §8.2)."""
+        if ctx.extra.get("bundle_entry"):
+            self._push_bundle(req, ctx)
+            return
         files = [req.binary, *req.input_files]
         for f in files:
             data = f.read_bytes()
@@ -216,6 +276,34 @@ class WslBackend:
                 )
         # exec bit for the program (ELF); harmless for scripts
         _wsl(["chmod", "755", str(ctx.sandbox_dir / req.binary.name)])
+
+    def _push_bundle(self, req: RunRequest, ctx: RunContext) -> None:
+        """Send the bundle as a tar stream into the distro (no Windows mount)."""
+        dest = ctx.sandbox_dir / "bundle"
+        proc = _wsl(
+            ["sh", "-c", f"mkdir -p '{dest}' && tar -xf - -C '{dest}'"],
+            stdin_data=build_bundle_tar(req.binary),
+            timeout_s=300,
+        )
+        if proc.returncode != 0:
+            raise InternalError(
+                "Falha a copiar o bundle para a distro WSL: "
+                + proc.stderr.decode("utf-8", errors="replace")[:200]
+            )
+        entry = ctx.extra["bundle_entry"]
+        _wsl(["chmod", "755", f"{dest}/{entry}"])
+        for src in req.input_files:
+            data = src.read_bytes()
+            proc = _wsl(
+                ["sh", "-c", f"base64 -d > '{ctx.sandbox_dir / src.name}'"],
+                stdin_data=base64.b64encode(data),
+                timeout_s=60,
+            )
+            if proc.returncode != 0:
+                raise InternalError(
+                    f"Falha a copiar '{src.name}' para a distro: "
+                    + proc.stderr.decode("utf-8", errors="replace")[:200]
+                )
 
     # -- execution ---------------------------------------------------------
 
