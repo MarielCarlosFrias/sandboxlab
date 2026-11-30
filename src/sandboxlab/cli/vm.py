@@ -165,6 +165,21 @@ def _install_command(
     except Exception as exc:  # noqa: BLE001 -- fronteira CLI
         _fail(exc, "Imagem recusada/não instalada")
     typer.secho(f"Imagem instalada em {destination}", fg=typer.colors.GREEN)
+    # Refresh the probe cache so vm_installed becomes true without a manual
+    # `sandboxlab probe --refresh` (the cache fingerprint does not include the
+    # VM directory contents). Never fail the install because of this.
+    try:
+        from ..probe import get_capabilities
+
+        get_capabilities(refresh=True)
+        typer.echo("Probe atualizada: a imagem instalada já conta para vm_installed.")
+    except Exception as exc:  # noqa: BLE001 -- nunca falhar a instalação por isto
+        typer.secho(
+            f"Aviso: a imagem instalou, mas o probe --refresh falhou ({exc}); "
+            "corre `sandboxlab probe --refresh` manualmente.",
+            fg=typer.colors.YELLOW,
+            err=True,
+        )
 
 
 @vm_app.command("install")
@@ -353,7 +368,11 @@ def status() -> None:
             meta = {}
         signed = (path / "SHA256SUMS.minisig").is_file()
         typer.echo(
-            f"{path.name}: aceleração={meta.get('accel', '?')} "
+            f"{path.name}: kernel={meta.get('version', '?')} "
+            f"perfil={meta.get('kernel_profile', '?')} "
+            f"vsock={meta.get('vsock', '?')} "
+            f"9p={meta.get('9p', '?')} "
+            f"aceleração={meta.get('accel', '?')} "
             f"assinatura={'presente' if signed else 'ausente'} "
             f"em {path} ({_dir_size(path):.0f} MB)"
         )
