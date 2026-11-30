@@ -265,18 +265,16 @@ virtio-mmio) arranca em ~0,3–0,5 s. Até lá, o relatório diz o valor real
 
 ## 5. O que FALTA implementar (por prioridade)
 
-1. **Kernel de arranque rápido para a microVM** — meta da spec < 1,5 s
-   (hoje 3,8–4,4 s). Um config "microvm" magro (sem ACPI/som/rede/RTC,
-   só virtio-mmio) + `-machine microvm,acpi=off,rtc=off,pit=off,pic=off`
-   deve chegar a ~0,5 s. Medir e registar em DECISIONS.
+1. ~~Kernel de arranque rápido~~ **CONCLUÍDO**: kernel `minimal` 6.12.114 com
+   boot frio oficial `vm_boot.p95=392,1 ms` (< 1500 ms) e warm-pool
+   `vm_warm_acquire.p95<0,03 ms`. Ver docs/MINIMAL_KERNEL.md e
+   docs/VM_WARM_POOL_DESIGN.md.
 2. **Validação real da Fase 10 em Windows** (o utilizador fica com isto) —
    CI verde em windows-latest e (ideal) máquina Windows real. Aceitação
    §18-10: mesmo `--json` valida contra o schema; escapes contidos por
-   backend; exit 3 sem backend. **Falta decidir o bundle no Windows**: o
-   backend Windows Sandbox pode mapar a pasta como pasta de entrada
-   read-only (o `.wsb` já mapeia pastas) — hoje recusa com mensagem
-   clara; o WSL2 pode copiar a pasta para a distro. Também falta a
-   microVM em Windows (`q35` + `vhost-vsock-pci`).
+   backend; exit 3 sem backend. **Bundles no Windows já suportados**:
+   Windows Sandbox mapeia a pasta read-only; WSL2 copia para a distro com
+   limite. Falta a microVM em Windows (`q35` + `vhost-vsock-pci`).
 3. **Repositório oficial de imagens + assinatura minisign** (§8.1.1–3):
    pipeline de build da imagem, URL publicado, `vm install` por defeito;
    até lá `SANDBOXLAB_VM_URL`/`--from-local` são o caminho.
@@ -286,12 +284,15 @@ virtio-mmio) arranca em ~0,3–0,5 s. Até lá, o relatório diz o valor real
 5. **Syscalls de verdade (seccomp user-notify)** — hoje é observação via
    strace (D17); bloquear de fato com supervisor SECCOMP_USER_NOTIF e
    preencher `syscalls_blocked` com bloqueios reais.
-6. **`--detail full`** — hoje `full` não acrescenta nada ao `normal` (§2.1.5:
-   full inclui syscalls completas).
-7. **Backend podman** — existe mas com testes mínimos; validar rootless
-   real e imagem alpine (pull com consentimento?).
-8. **Warts menores**: TTL ou invalidação do probe por mudança de kernel e
-   `vm status` devia mostrar o `vsock` do manifest.
+6. ~~`--detail full`~~ **CONCLUÍDO**: `full` produz `syscalls_trace` agregado
+   completo (incl. unfinished/resumed) com flag `syscalls_trace_truncated`.
+7. ~~Podman rootless~~ **CONCLUÍDO localmente**: contentor real sem rede nem
+   capabilities (docs/PODMAN_ACCEPTANCE.md); CI tem job dedicado com pull
+   explícito de fixture.
+8. ~~Warts menores~~ **CONCLUÍDOS**: o fingerprint do probe já inclui
+   `uname` (kernel); `vm status` mostra kernel/perfil/vsock/9p/assinatura do
+   manifest; `vm install`/`update` fazem refresh automático do probe;
+   bundles suportados em Windows Sandbox (read-only) e WSL2 (cópia controlada).
 9. **Fase 8/9 opcionais**: cache de snapshots com overlayfs para
    inicialização <1 s (hoje só staging cache); modo «leve» adicional.
 

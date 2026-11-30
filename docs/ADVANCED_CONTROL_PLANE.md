@@ -114,7 +114,8 @@ background e apresenta o JSON em Resultado → Diagnóstico → Comparação.
   construídos com sucesso.
 - Kernel minimalista: selftest 12/12, Python/bundle reais, memória de pico
   observada cerca de 80 MB.
-- Benchmark VM: `p95=1836,8 ms`; a meta de 1500 ms continua pendente.
+- Benchmark VM oficial: boot frio `vm_boot.p95=392,1 ms` (meta 1500 ms cumprida)
+  e warm-pool `vm_warm_acquire.p95<0,03 ms`.
 - Probe inicial: `platform=linux`, `podman=false` global, `wsl2=false`,
   `whpx=false`. Podman rootless local foi depois validado com contentor real
   sem rede/capabilities. Windows/WSL/WHPX continua não validado.

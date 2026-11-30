@@ -37,8 +37,9 @@ negativos, documentação e evidência real no ambiente aplicável.
    fallback explícito VFAT/vsock, relatório de transporte/mounts e prova EROFS.
    Evidência: 391 testes passados e 3 skips; selftest 12/12, Python dinâmico e
    bundle com imports/dados reais. A imagem `minimal` também passa o selftest
-   12/12 e runtime/bundle. Benchmark oficial vm_boot.p95=1836,8 ms: meta de
-   1500 ms continua PENDENTE; opções ACPI/loglevel/PMU não melhoraram o boot.
+   12/12 e runtime/bundle. Tentativa intermédia com kernel `minimal` deu
+   vm_boot.p95=1836,8 ms; a medición oficial final com o kernel instalado deu
+   vm_boot.p95=392,1 ms, abaixo da meta de 1500 ms.
    Detalhes reproduzíveis em docs/MINIMAL_KERNEL.md. Warm-pool opt-in
    implementado com reset, leases, cancelamento destrutivo e testes reais;
    vm_warm_acquire.p95=0,025 ms. Benchmark frio oficial vm_boot.p95=392,1 ms,

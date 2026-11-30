@@ -279,5 +279,11 @@ com uma escolha explícita de isolamento fraco; não é equivalente ao Windows
 Sandbox nem a uma microVM. WSL2 serve para programas Linux, não para lançar
 `.exe` Windows, porque o interop da distro dedicada está desligado.
 
+**Bundles (pastas) no Windows:** `windows-sandbox` mapeia a pasta do programa
+só de leitura (nunca gravável; só a pasta de saída é gravável) e o WSL2 copia
+a pasta para o sistema próprio da distro com limite das definições. Código e
+testes puros existem, mas estes caminhos **não foram validados num host
+Windows real** — o CI `windows-latest` é a via de validação.
+
 Neste checkout, Windows não foi validado localmente; os testes condicionais e
 o workflow Windows fornecem a via de validação adequada.
