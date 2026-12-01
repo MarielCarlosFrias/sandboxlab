@@ -129,6 +129,8 @@ def _install_command(
     from_local: bool,
     kernel: str,
     image: str | None,
+    url: str | None,
+    signature_url: str | None,
     public_key: Path | None,
     signature: Path | None,
     replace: bool,
@@ -138,7 +140,30 @@ def _install_command(
             raise ValueError(
                 "--from-local não pode ser combinado com --image/chaves/assinatura."
             )
-        if from_local:
+        if url:
+            if public_key is None:
+                raise ValueError(
+                    "--url exige --public-key fixada; nunca há chave implícita "
+                    "nem descarga sem verificação."
+                )
+            if image or from_local:
+                raise ValueError(
+                    "--url não pode ser combinado com --from-local ou --image."
+                )
+            from ..vm.remote import download_image_bundle
+
+            with tempfile.TemporaryDirectory(prefix="sandboxlab-url-import-") as tmp:
+                downloaded = download_image_bundle(
+                    url,
+                    Path(tmp),
+                    signature_url=signature_url,
+                    allow_insecure_loopback=False,
+                )
+                typer.echo("Descarregada a pasta; a verificar assinatura e hashes…")
+                destination = _import_image(
+                    str(downloaded), public_key, signature, replace=replace
+                )
+        elif from_local:
             destination = _build(True, kernel, replace)
         elif image:
             if public_key is None:
@@ -150,8 +175,9 @@ def _install_command(
             destination = _import_image(image, public_key, signature, replace=replace)
         else:
             typer.secho(
-                "Não existe um repositório público de imagens SandboxLab e este "
-                "comando nunca descarrega imagens implicitamente.\n"
+                "Não há descarga implícita: --from-local constrói offline; "
+                "--image importa pasta local; --url exige HTTPS + --public-key "
+                "e verifica minisign + SHA256SUMS antes de instalar.\n"
                 "Escolhe uma fonte local explícita:\n"
                 "  sandboxlab vm install --from-local [--kernel CAMINHO]\n"
                 "  sandboxlab vm install --image PASTA --public-key CHAVE\n"
@@ -193,6 +219,14 @@ def install(
     image: str | None = typer.Option(
         None, "--image", help="Pasta de imagem local assinada a importar."
     ),
+    url: str | None = typer.Option(
+        None,
+        "--url",
+        help="URL HTTPS da pasta de imagem assinada (exige --public-key).",
+    ),
+    signature_url: str | None = typer.Option(
+        None, "--signature-url", help="URL alternativa da assinatura minisign."
+    ),
     public_key: Path | None = typer.Option(
         None, "--public-key", help="Chave pública minisign local (obrigatória)."
     ),
@@ -200,11 +234,13 @@ def install(
         None, "--signature", help="Assinatura local alternativa ao ficheiro na imagem."
     ),
 ) -> None:
-    """Constrói localmente ou importa uma imagem assinada, sem downloads."""
+    """Constrói localmente ou importa uma imagem assinada (local ou HTTPS)."""
     _install_command(
         from_local=from_local,
         kernel=kernel,
         image=image,
+        url=url,
+        signature_url=signature_url,
         public_key=public_key,
         signature=signature,
         replace=False,
@@ -216,6 +252,8 @@ def update(
     from_local: bool = typer.Option(False, "--from-local"),
     kernel: str = typer.Option("", "--kernel"),
     image: str | None = typer.Option(None, "--image"),
+    url: str | None = typer.Option(None, "--url"),
+    signature_url: str | None = typer.Option(None, "--signature-url"),
     public_key: Path | None = typer.Option(None, "--public-key"),
     signature: Path | None = typer.Option(None, "--signature"),
 ) -> None:
@@ -224,6 +262,8 @@ def update(
         from_local=from_local,
         kernel=kernel,
         image=image,
+        url=url,
+        signature_url=signature_url,
         public_key=public_key,
         signature=signature,
         replace=True,
