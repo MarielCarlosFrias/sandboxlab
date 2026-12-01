@@ -321,28 +321,25 @@ def test_9p_large_payload_uses_no_base64_or_vfat(tmp_path, monkeypatch):
     assert proc.waited and len(released) == 1
 
 
-def test_vfat_mkfs_and_mcopy_failures_are_checked(tmp_path, monkeypatch):
+def test_vfat_disk_needs_no_external_tools_and_fails_closed(tmp_path, monkeypatch):
+    # mtools/dosfstools are irrelevant now: the writer is pure Python.
+    monkeypatch.setattr(qemu.shutil, "which", lambda name: None)
     binary = tmp_path / "program"
     binary.write_bytes(b"1234")
     req = RunRequest(binary=binary)
-    monkeypatch.setattr(qemu.shutil, "which", lambda name: "/bin/tool")
-    monkeypatch.setattr(
-        qemu.subprocess,
-        "run",
-        lambda *a, **kw: SimpleNamespace(returncode=1, stdout=b"", stderr=b"boom"),
-    )
-    with pytest.raises(InternalError, match="mkfs.vfat.*boom"):
-        qemu.QemuVmBackend()._build_input_disk(req, tmp_path)
+    disk = qemu.QemuVmBackend()._build_input_disk(req, tmp_path)
+    assert disk is not None and disk.name == "inputs.vfat"
+    from sandboxlab.vm.fatdisk import FatDiskError, read_fat_root
 
-    def run(argv, **kwargs):
-        return SimpleNamespace(
-            returncode=1 if argv[0] == "mcopy" else 0,
-            stdout=b"",
-            stderr=b"copy boom",
-        )
+    assert read_fat_root(disk)["PROGRAM"] == b"1234"
 
-    monkeypatch.setattr(qemu.subprocess, "run", run)
-    with pytest.raises(InternalError, match="mcopy.*copy boom"):
+    def broken(files, image_path):
+        raise FatDiskError("boom")
+
+    monkeypatch.setattr("sandboxlab.vm.fatdisk.build_fat_image", broken)
+    from sandboxlab.core.errors import InvalidRequestError
+
+    with pytest.raises(InvalidRequestError, match="boom"):
         qemu.QemuVmBackend()._build_input_disk(req, tmp_path)
 
 

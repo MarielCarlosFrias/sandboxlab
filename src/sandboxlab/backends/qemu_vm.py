@@ -1189,9 +1189,9 @@ class QemuVmBackend:
                         program = req.binary.read_bytes()
                         if len(program) > 8 * 1024 * 1024:
                             raise InternalError(
-                                "Programa > 8 MB: sem mtools, a entrega por vsock "
-                                "está limitada a 8 MB (instala os pacotes 'mtools' "
-                                "e 'dosfstools')."
+                                "Programa > 8 MB: este fallback vsock está limitado a "
+                                "8 MB; o disco VFAT (Python puro, sem mtools) cobre "
+                                "entradas maiores quando o 9p está desligado."
                             )
                 message = build_exec_message(
                     argv,
@@ -1352,13 +1352,10 @@ class QemuVmBackend:
 
     def _build_input_disk(self, req: RunRequest, workdir: Path) -> Path | None:
         """Sized/read-only FAT input disk; every tool failure is explicit."""
-        if shutil.which("mcopy") is None:
-            return None  # documented base64/vsock fallback
-        if shutil.which("mkfs.vfat") is None:
-            raise InternalError(
-                "Encontrei mcopy mas falta mkfs.vfat; instala 'dosfstools' "
-                "ou remove 'mtools' para usar a entrega por vsock."
-            )
+        # Pure-Python FAT16 writer (vm/fatdisk.py): no mtools/dosfstools
+        # dependency. The guest mounts /dev/vda read-only at /inputs.
+        from ..vm.fatdisk import FatDiskError, build_fat_image
+
         files = [req.binary, *req.input_files]
         names: set[str] = set()
         total = 0
@@ -1375,53 +1372,14 @@ class QemuVmBackend:
             except OSError as exc:
                 raise InternalError(f"Não consegui medir {file}: {exc}") from exc
 
-        mib = 1024 * 1024
-        # Data + 25% for FAT/cluster slack + 1 MiB metadata, MiB aligned and
-        # with the historical 8 MiB minimum. Reject impossible images clearly.
-        needed = total + max(mib, total // 4) + mib
-        size_bytes = max(8 * mib, ((needed + mib - 1) // mib) * mib)
-        if size_bytes > 4095 * mib:
-            raise InternalError(
-                f"Entradas demasiado grandes para o disco VFAT da VM ({total} bytes)."
-            )
-        size_mb = size_bytes // mib
         disk = workdir / "inputs.vfat"
+        workdir.mkdir(parents=True, exist_ok=True)
         try:
-            with disk.open("wb") as fh:
-                fh.truncate(size_bytes)
+            build_fat_image([(f.name, f.read_bytes()) for f in files], disk)
+        except FatDiskError as exc:
+            raise InvalidRequestError(str(exc)) from exc
         except OSError as exc:
-            raise InternalError(
-                f"Não consegui criar {disk} ({size_mb} MiB): {exc}"
-            ) from exc
-
-        def run_tool(argv: list[str], timeout: int) -> subprocess.CompletedProcess:
-            try:
-                return subprocess.run(
-                    argv, capture_output=True, timeout=timeout, check=False
-                )
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                raise InternalError(
-                    f"Falha a executar {argv[0]} para o disco VFAT: {exc}"
-                ) from exc
-
-        mkfs = run_tool(["mkfs.vfat", str(disk)], 30)
-        if mkfs.returncode != 0:
-            detail = (mkfs.stderr + mkfs.stdout).decode("utf-8", errors="replace")[:500]
-            raise InternalError(
-                f"mkfs.vfat falhou para o disco de {size_mb} MiB "
-                f"(entradas={total} bytes): {detail}"
-            )
-        mcopy = run_tool(
-            ["mcopy", "-i", str(disk), "-n", *[str(f) for f in files], "::/"], 60
-        )
-        if mcopy.returncode != 0:
-            detail = (mcopy.stderr + mcopy.stdout).decode("utf-8", errors="replace")[
-                :500
-            ]
-            raise InternalError(
-                "Falha a criar o disco de entradas da VM (mcopy; "
-                f"disco={size_mb} MiB, entradas={total} bytes): {detail}"
-            )
+            raise InternalError(f"Não consegui escrever {disk}: {exc}") from exc
         return disk
 
 
