@@ -19,6 +19,7 @@ BUILTIN_DIR = Path(__file__).parent / "builtin"
 _ALLOWED_FIELDS = {
     "name",
     "description",
+    "backend",
     "min_isolation_level",
     "network",
     "timeout_s",

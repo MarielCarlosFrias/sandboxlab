@@ -1,0 +1,9 @@
+--- a/drivers/acpi/Kconfig
++++ b/drivers/acpi/Kconfig
+@@ -9,7 +9,6 @@ menuconfig ACPI
+ 	bool "ACPI (Advanced Configuration and Power Interface) Support"
+ 	depends on ARCH_SUPPORTS_ACPI
+-	select PNP
+ 	select NLS
+ 	select CRC32
+ 	select FIRMWARE_TABLE

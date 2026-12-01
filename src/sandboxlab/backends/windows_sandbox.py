@@ -34,7 +34,6 @@ from .base import (
     RawResult,
     RunContext,
     communicate_bounded,
-    reject_bundle,
     timeout_of,
     truncate_output,
 )
@@ -48,13 +47,24 @@ def build_wsb_content(
     output_dir: str,
     command: str,
     memory_mb: int | None = None,
+    bundle_dir: str | None = None,
 ) -> str:
     """Pure: the .wsb XML for one run (testable on any OS).
 
     Networking and vGPU disabled (§8.2); input read-only; output is the
-    single writable mapping. MemoryInMB is emitted only when requested.
+    single writable mapping. An optional bundle folder is mapped read-only
+    as well — the program's own folder is never writable. MemoryInMB is
+    emitted only when requested.
     """
     memory = f"  <MemoryInMB>{int(memory_mb)}</MemoryInMB>\n" if memory_mb else ""
+    bundle_xml = ""
+    if bundle_dir:
+        bundle_xml = (
+            "    <MappedFolder>\n"
+            f"      <HostFolder>{xml_escape(bundle_dir)}</HostFolder>\n"
+            "      <ReadOnly>true</ReadOnly>\n"
+            "    </MappedFolder>\n"
+        )
     return f"""<Configuration>
   <Networking>Disable</Networking>
   <VGpu>Disable</VGpu>
@@ -63,7 +73,7 @@ def build_wsb_content(
       <HostFolder>{xml_escape(input_dir)}</HostFolder>
       <ReadOnly>true</ReadOnly>
     </MappedFolder>
-    <MappedFolder>
+{bundle_xml}    <MappedFolder>
       <HostFolder>{xml_escape(output_dir)}</HostFolder>
       <ReadOnly>false</ReadOnly>
     </MappedFolder>
@@ -75,15 +85,29 @@ def build_wsb_content(
 """
 
 
-def sandbox_command(program_name: str, args: list[str], interpreter: str | None) -> str:
+def sandbox_command(
+    program_name: str,
+    args: list[str],
+    interpreter: str | None,
+    *,
+    bundle_mount_name: str | None = None,
+    bundle_entry: str | None = None,
+) -> str:
     """Pure: the cmd.exe line that runs the program and captures output.
 
     In the sandbox, mapped folders appear under the desktop
-    (C:/Users/WDAGUtilityAccount/Desktop/<name>).
+    (C:/Users/WDAGUtilityAccount/Desktop/<name>). A bundle is mapped under
+    Desktop/<bundle folder name> and its entry point runs from there.
     """
     desktop = r"%USERPROFILE%\Desktop"
     out = rf"{desktop}\{OUTPUT_DIR_NAME}"
-    exe = rf"{desktop}\sandboxlab-in\{program_name}"
+    if bundle_entry is not None:
+        if not bundle_mount_name:
+            raise ValueError("bundle_entry sem bundle_mount_name")
+        entry_win = bundle_entry.replace("/", "\\")
+        exe = rf"{desktop}\{bundle_mount_name}\{entry_win}"
+    else:
+        exe = rf"{desktop}\sandboxlab-in\{program_name}"
     invocation = f'"{exe}"'
     if interpreter and interpreter.strip():
         invocation = f'"{interpreter.strip()}" "{exe}"'
@@ -157,9 +181,12 @@ def _validate_options(req: RunRequest, profile: Profile) -> None:
     unsupported = []
     if req.monitor_syscalls or profile.monitor_syscalls:
         unsupported.append("monitor_syscalls")
-    if req.cpu_percent or profile.cpu_percent:
+    # Adaptive profile defaults are not user requests. The engine does not
+    # materialize CPU/process defaults for this backend; any value still
+    # present here was explicitly requested and must fail closed.
+    if req.cpu_percent is not None:
         unsupported.append("cpu_percent")
-    if req.max_processes or profile.max_processes:
+    if req.max_processes is not None:
         unsupported.append("max_processes")
     if req.fs_writable_paths:
         unsupported.append("fs_writable_paths")
@@ -203,10 +230,28 @@ class WindowsSandboxBackend:
         from .bwrap import detect_program_kind
 
         _validate_options(req, profile)
-        # A folder could be mapped natively (the .wsb maps a read-only
-        # folder) — not implemented yet; refuse clearly (D32).
-        reject_bundle(req)
-        kind = detect_program_kind(req.binary)  # same rules as §8.3.3
+        from ..core.bundle import check_bundle_size, detect_entrypoint, is_bundle
+
+        bundle = is_bundle(req.binary)
+        bundle_dir: str | None = None
+        bundle_mount_name: str | None = None
+        bundle_entry: str | None = None
+        program_name = req.binary.name
+        if bundle:
+            # A folder is mapped read-only into the sandbox (no copy, no
+            # writable program area); only the output share is writable.
+            max_bytes = getattr(settings, "max_bundle_bytes", 512 * 1024 * 1024)
+            max_files = getattr(settings, "max_bundle_files", 20_000)
+            check_bundle_size(req.binary, max_bytes=max_bytes, max_files=max_files)
+            entry_rel = detect_entrypoint(req.binary, req.entrypoint)
+            entry_path = req.binary / entry_rel
+            kind = detect_program_kind(entry_path)  # classify the entry file
+            bundle_dir = str(req.binary)
+            bundle_mount_name = req.binary.name
+            bundle_entry = entry_rel.as_posix()
+            program_name = entry_rel.name
+        else:
+            kind = detect_program_kind(req.binary)  # same rules as §8.3.3
         if kind not in ("pe", "batch"):
             raise InternalError(
                 "Windows Sandbox corre programas Windows (pe: .exe; batch: "
@@ -219,16 +264,27 @@ class WindowsSandboxBackend:
         output_dir = workdir / OUTPUT_DIR_NAME
         input_dir.mkdir()
         output_dir.mkdir()
-        shutil.copy2(req.binary, input_dir / req.binary.name)
+        if not bundle:
+            shutil.copy2(req.binary, input_dir / req.binary.name)
         for src in req.input_files:
             shutil.copy2(src, input_dir / src.name)
 
-        command = sandbox_command(req.binary.name, req.args, req.interpreter)
+        command = sandbox_command(
+            program_name,
+            req.args,
+            req.interpreter,
+            bundle_mount_name=bundle_mount_name,
+            bundle_entry=bundle_entry,
+        )
         wsb = workdir / f"sandboxlab-{report.run_id}.wsb"
         memory_mb = req.memory_mb or profile.memory_mb
         wsb.write_text(
             build_wsb_content(
-                str(input_dir), str(output_dir), command, memory_mb=memory_mb
+                str(input_dir),
+                str(output_dir),
+                command,
+                memory_mb=memory_mb,
+                bundle_dir=bundle_dir,
             ),
             encoding="utf-8",
         )
@@ -332,7 +388,10 @@ class WindowsSandboxBackend:
         ctx.extra["fs_snapshot_before"] = before
         ctx.extra["fs_diff_override"] = diff
         ctx.extra["command"] = [str(windows_sandbox_exe()), str(wsb)]
-        ctx.extra["program_argv"] = [req.binary.name, *req.args]
+        ctx.extra["program_argv"] = [
+            f"{bundle_mount_name}/{bundle_entry}" if bundle else req.binary.name,
+            *req.args,
+        ]
         report.duration_ms = wall_ms
         try:
             finished = finish_report(report, raw, req, profile, ctx)

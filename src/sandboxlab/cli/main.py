@@ -15,22 +15,58 @@ app = typer.Typer(
     name="sandboxlab",
     help="Executa programas num sandbox isolado e descartável, com relatório.",
     no_args_is_help=True,
+    rich_markup_mode=None,
 )
-profiles_app = typer.Typer(help="Gestão de perfis de isolamento.")
-runs_app = typer.Typer(help="Histórico de execuções.")
+profiles_app = typer.Typer(
+    help="Gestão de perfis de isolamento.", rich_markup_mode=None
+)
+runs_app = typer.Typer(help="Histórico de execuções.", rich_markup_mode=None)
 app.add_typer(profiles_app, name="profiles")
 app.add_typer(runs_app, name="runs")
+from .benchmark import benchmark as _benchmark
 from .vm import vm_app as _vm_app
 from .wsl import wsl_app as _wsl_app
 
+app.command("benchmark")(_benchmark)
 app.add_typer(_vm_app, name="vm")
 app.add_typer(_wsl_app, name="wsl")
+
+
+@app.callback(invoke_without_command=True)
+def _main(
+    version: bool = typer.Option(False, "--version", help="Mostrar a versão e sair."),
+) -> None:
+    """Opções globais da aplicação."""
+    if version:
+        from .. import __version__
+
+        typer.echo(f"sandboxlab {__version__}")
+        raise typer.Exit()
 
 
 def _fail(exc) -> None:
     """Print an error (stderr) and exit with the SandboxLab exit code."""
     typer.secho(f"Erro: {exc.message}", fg=typer.colors.RED, err=True)
     raise typer.Exit(code=exc.exit_code)
+
+
+from .agents import agents_app as _agents_app
+from .analysis import runs_compare as _runs_compare
+from .analysis import runs_verify as _runs_verify
+from .jobs import jobs_app as _jobs_app
+from .onboarding import doctor as _doctor
+from .onboarding import guide as _guide
+from .policy import policy_app as _policy_app
+from .schedule import schedule_app as _schedule_app
+
+app.command("doctor")(_doctor)
+app.command("guide")(_guide)
+app.add_typer(_agents_app, name="agents")
+app.add_typer(_jobs_app, name="jobs")
+app.add_typer(_policy_app, name="policy")
+app.add_typer(_schedule_app, name="schedule")
+runs_app.command("compare")(_runs_compare)
+runs_app.command("verify")(_runs_verify)
 
 
 @app.command()
@@ -106,6 +142,11 @@ def run(
         help="Apertar um teto só nesta execução (ex.: --set "
         "max_timeout_s=120). Nunca aumenta o valor persistido. Repetível.",
     ),
+    warm_pool: bool = typer.Option(
+        False,
+        "--warm-pool",
+        help="Reutilizar microVMs quentes apenas no processo atual (boot inicial continua necessário).",
+    ),
     json_output: bool = typer.Option(False, "--json", help="Saída apenas em JSON."),
 ) -> None:
     """Executa um programa dentro do sandbox."""
@@ -143,6 +184,7 @@ def run(
         "monitor_syscalls": monitor,
         "share_display": share_display,
         "share_audio": share_audio,
+        "warm_pool": warm_pool,
     }
     if entrypoint:
         req_kwargs["entrypoint"] = entrypoint

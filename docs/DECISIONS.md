@@ -77,18 +77,22 @@ Diretórios do host montados em `/work/extra*`; o engine recusa `/` e a
 pasta pessoal; o relatório declara honestamente que essas alterações ficam
 fora do diff (o diff cobre só a área temporária).
 
-## D17 — Syscalls: observação via strace, não bloqueio (fase 8)
+## D17 — Syscalls: denylist seccomp imposta pelo kernel + observação via strace
 Com `monitor_syscalls=true` (perfil paranoico), o strace exterior cresce
 para as syscalls perigosas; as que falham com EPERM/EACCES/ENOSYS entram
 agregadas em `syscalls_blocked`. O relatório diz «observado pelo strace,
-não bloqueado» — supervisão seccomp user-notify completa fica para depois.
+bloqueado pelo kernel via EPERM». Uma supervisão seccomp user-notify com
+decisões dinâmicas por pedido continua trabalho futuro; o relatório declara
+sempre o que foi observado vs. bloqueado de verdade.
 
 ## D18 — microVM: falha fechada sem imagem (fase 9)
 `QemuVmBackend` só fica disponível com imagem instalada + KVM/WHPX +
 qemu-system-x86_64. Perfis de nível 0 recusam com exit 3 e sugerem
 `sandboxlab vm install`. Sem repositório oficial de imagens, `vm install`
 exige `SANDBOXLAB_VM_URL` e verifica SHA-256 do SHA256SUMS publicado;
-a extração recusa caminhos absolutos e `..` (§16).
+a extração recusa caminhos absolutos e `..` (§16). Atualização: `vm install
+--url` (HTTPS + `--public-key` fixada + minisign/SHA256SUMS verificados) é a
+via remota opt-in; `--from-local` continua a via offline por omissão.
 
 ## D19 — Report: campo `vm` adicionado (§8.1)
 `vm: {image_version, boot_ms}` só presente em execuções microVM.

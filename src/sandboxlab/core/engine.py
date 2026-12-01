@@ -72,6 +72,19 @@ def _validate_request(req: RunRequest) -> None:
         if not binary.is_file():
             raise InvalidRequestError(f"'{req.binary}' não é um ficheiro.")
         req.binary = binary
+        import sys
+
+        if sys.platform.startswith("linux"):
+            from ..backends.bwrap import detect_program_kind
+
+            if detect_program_kind(binary) in ("pe", "batch"):
+                raise InvalidRequestError(
+                    "Este ficheiro é um programa Windows (PE/.exe ou batch). "
+                    "O backend Linux não executa esse formato nativamente e "
+                    "não usa Wine como fallback. Num host Windows escolha "
+                    "o perfil 'windows-sandbox'; para Linux use um binário "
+                    "ELF, script ou bundle Linux."
+                )
 
     for f in req.input_files:
         p = Path(f)
@@ -135,12 +148,13 @@ def _apply_adaptive_limits(req: RunRequest, caps, profile) -> RunRequest:
         adaptive = int(caps.ram_available_mb * 0.25)
         ceiling = int(caps.ram_total_mb * _MAX_MEMORY_FRACTION)
         req.memory_mb = max(64, min(adaptive, ceiling)) if ceiling else 512
-    if req.cpu_percent is None:
-        req.cpu_percent = profile.cpu_percent
-    if req.cpu_percent is None:
-        req.cpu_percent = min(50, _MAX_CPU_PERCENT)
-    if req.max_processes is None:
-        req.max_processes = profile.max_processes
+    if profile.backend != "windows-sandbox":
+        if req.cpu_percent is None:
+            req.cpu_percent = profile.cpu_percent
+        if req.cpu_percent is None:
+            req.cpu_percent = min(50, _MAX_CPU_PERCENT)
+        if req.max_processes is None:
+            req.max_processes = profile.max_processes
     if req.network is None:
         req.network = profile.network
     return req
@@ -222,6 +236,16 @@ def run(
     # Steps 3-4: probe + backend selection (fail closed).
     caps = probe.get_capabilities()
     backend = select_backend(caps, profile, allow_weak=req.allow_weak_isolation)
+    if req.warm_pool:
+        if backend.name != "qemu-microvm":
+            raise IsolationUnavailableError(
+                "--warm-pool só está disponível no backend qemu-microvm (nível 0)."
+            )
+        from ..backends.qemu_vm import QemuVmBackend
+        from ..vm.warm_pool import get_shared_pool
+
+        image = backend._require_ready(caps)
+        backend = QemuVmBackend(warm_pool=get_shared_pool(image, caps, profile))
     if backend.isolation_level > profile.min_isolation_level:
         raise IsolationUnavailableError(
             f"O perfil '{profile.name}' exige isolamento nível "

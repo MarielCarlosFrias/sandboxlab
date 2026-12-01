@@ -21,6 +21,7 @@ a = Analysis(
         ("src/sandboxlab/profiles/builtin", "sandboxlab/profiles/builtin"),
         ("src/sandboxlab/vm/agent.c", "sandboxlab/vm"),
         ("src/sandboxlab/vm/init.c", "sandboxlab/vm"),
+        ("src/sandboxlab/web/static", "sandboxlab/web/static"),
     ],
     hiddenimports=[
         "uvicorn.logging",

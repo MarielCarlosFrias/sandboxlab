@@ -58,6 +58,7 @@ class RunRequest(BaseModel):
     allow_weak_isolation: bool = False
     interpreter: str | None = None  # force interpreter (spec §8.3.3)
     light: bool = False  # light mode: skip heavy monitors (network strace)
+    warm_pool: bool = False  # opt-in: reuse pre-booted QEMU within this process
     fs_writable_paths: list[Path] = Field(default_factory=list)  # §9 build
     entrypoint: str | None = None  # file to run inside a bundle (folder)
     monitor_syscalls: bool = False  # observe syscalls + data files (§10)
@@ -158,6 +159,9 @@ class Profile(BaseModel):
 
     name: str
     description: str = ""
+    # Optional explicit backend restriction. It only narrows selection; it
+    # never bypasses the profile's minimum isolation or weak-backend consent.
+    backend: str | None = None
     min_isolation_level: int = 1
     network: NetworkMode = NetworkMode.NONE
     timeout_s: int = 30
@@ -256,6 +260,22 @@ class ReportReplay(BaseModel):
     replay: str = ""  # a copy-paste command
 
 
+class SyscallTraceRecord(BaseModel):
+    """One name/errno group from a full strace capture.
+
+    ``count`` covers every observed call in the group. The remaining fields
+    describe the first observed example; later calls can have different
+    arguments, results, or pids.
+    """
+
+    name: str
+    args: str = ""
+    result: int | str | None = None
+    errno: str | None = None
+    pid: int | None = None
+    count: int = Field(default=1, ge=1)
+
+
 class Report(BaseModel):
     """Full run report. Stable contract, schema 1.0."""
 
@@ -272,6 +292,8 @@ class Report(BaseModel):
     resources: ResourceReport = Field(default_factory=ResourceReport)
     syscalls_blocked: list[str] = Field(default_factory=list)
     syscalls_executed: list[str] = Field(default_factory=list)  # §10
+    syscalls_trace: list[SyscallTraceRecord] = Field(default_factory=list)
+    syscalls_trace_truncated: bool = False
     files_accessed: list[str] = Field(default_factory=list)  # §10 (observado)
     files_accessed_truncated: bool = False
     monitors_unavailable: list[str] = Field(default_factory=list)

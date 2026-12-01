@@ -1,0 +1,45 @@
+name: Bug report
+description: Reportar um comportamento errado do SandboxLab
+title: "[bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Obrigado por reportar. Para bugs de **segurança/isolamento**, não
+        abras issue pública — segue `docs/SECURITY.md`.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: O que aconteceu?
+      description: Comportamento observado e esperado.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Passos para reproduzir
+      description: Comandos exatos, ficheiros de exemplo e saída.
+      placeholder: |
+        sandboxlab run ./prog --json
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versão
+      placeholder: sandboxlab --version
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Sistema operativo
+      placeholder: Linux (distro/kernel) ou Windows (edição/build)
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Relatório JSON (se existir)
+      description: Cola o report.json relevante; remove dados sensíveis.

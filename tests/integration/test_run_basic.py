@@ -38,6 +38,36 @@ def test_run_captures_output_and_exit_code(hello, monkeypatch):
     assert report.schema_version == "1.0"
 
 
+def test_detail_full_captures_all_syscalls_with_real_simple_io(tmp_path, monkeypatch):
+    from sandboxlab.report import store
+
+    monkeypatch.setattr(store, "runs_dir", lambda: tmp_path / "runs")
+    prog = tmp_path / "full_io.py"
+    prog.write_text(
+        "import os\n"
+        "fd = os.open('/work/full-io.txt', os.O_CREAT | os.O_RDWR, 0o600)\n"
+        "os.write(fd, b'ok')\n"
+        "os.lseek(fd, 0, os.SEEK_SET)\n"
+        "assert os.read(fd, 2) == b'ok'\n"
+        "os.close(fd)\n"
+    )
+
+    report = core_run(
+        RunRequest(binary=prog, profile="strict", detail="full", timeout_s=15)
+    )
+
+    assert report.sandboxlab_exit_code == 0
+    assert report.result.exit_code == 0
+    names = {record.name for record in report.syscalls_trace}
+    assert {"openat", "read", "write"} <= names
+    assert names & {"exit", "exit_group"}
+    assert all(record.count >= 1 for record in report.syscalls_trace)
+    assert any(
+        record.args and record.pid is not None for record in report.syscalls_trace
+    )
+    assert not any("captura integral" in m for m in report.monitors_unavailable)
+
+
 def test_run_timeout(hello, tmp_path, monkeypatch):
     from sandboxlab.report import store
 

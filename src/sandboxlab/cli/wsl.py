@@ -18,7 +18,8 @@ from pathlib import Path
 import typer
 
 wsl_app = typer.Typer(
-    help="Setup da distro WSL2 dedicada (backend principal no Windows)."
+    help="Setup da distro WSL2 dedicada (backend principal no Windows).",
+    rich_markup_mode=None,
 )
 
 DISTRO = "sandboxlab"

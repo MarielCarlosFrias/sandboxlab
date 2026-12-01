@@ -20,6 +20,8 @@ numa mesma versão maior; adições retrocompatíveis são permitidas.
 | `network` | obj | `{mode, attempts[{destination, port, protocol, count}], unavailable_reason}` |
 | `resources` | obj | `{peak_memory_mb, cpu_time_ms, wall_time_ms, processes}` — medidos |
 | `syscalls_blocked` | list[str] | Syscalls que falharam (EPERM/EACCES/ENOSYS), agregadas `nome ×N` |
+| `syscalls_trace` | list[obj] | Em `detail=full`, grupos `{name, args, result, errno, pid, count}` de TODAS as syscalls observadas |
+| `syscalls_trace_truncated` | bool | Indica omissão de grupos ou corte de valores no trace agregado |
 | `monitors_unavailable` | list[str] | Monitores que não correram + motivo (honesta degradação) |
 | `risk` | obj | `{level: low\|medium\|high, reasons[]}` — **heurístico** |
 | `warnings` | list[str] | Avisos (ex.: rede ativa) |
@@ -38,7 +40,9 @@ numa mesma versão maior; adições retrocompatíveis são permitidas.
    disparou; **`killed_by_limit`** vem do cgroup (`oom_kill`) ou das
    rlimits — nunca deduzido de exit codes (§8.3.5).
 5. **Níveis de detalhe**: `brief` (sem output, listas cortadas), `normal`,
-   `full`; campos individuais com `--field`.
+   `full`; campos individuais com `--field`. No backend bwrap, `full` ativa
+   `strace -f -e trace=%all` mesmo sem `profile.monitor_syscalls`; `light=true`
+   desativa essa captura e regista a degradação em `monitors_unavailable`.
 
 ## Exemplo
 
@@ -56,6 +60,10 @@ numa mesma versão maior; adições retrocompatíveis são permitidas.
   "network": {"mode": "none", "attempts": []},
   "resources": {"peak_memory_mb": 2.1, "cpu_time_ms": 1, "wall_time_ms": 123, "processes": 1},
   "syscalls_blocked": [],
+  "syscalls_trace": [
+    {"name": "write", "args": "1, \"ola\\n\", 4", "result": 4, "errno": null, "pid": 123, "count": 1}
+  ],
+  "syscalls_trace_truncated": false,
   "monitors_unavailable": [],
   "risk": {"level": "low", "reasons": ["sem sinais de comportamento hostil na superfície observada — isto não significa que seja seguro"]},
   "warnings": [],
@@ -73,3 +81,26 @@ numa mesma versão maior; adições retrocompatíveis são permitidas.
 | `files_accessed` | lista de texto | Ficheiros de dados que o programa abriu (observado via strace; requer `--monitor` ou um perfil com `monitor_syscalls`). Lista limitada a 400 entradas. |
 | `files_accessed_truncated` | booleano | A lista de ficheiros foi truncada (há mais) |
 | `syscalls_executed` | lista de texto | Syscalls perigosas que o programa EXECUTOU com sucesso (ex.: `unshare`) — executadas não é fuga, mas o relatório não as esconde (D36) |
+| `syscalls_trace` | lista de objetos | Inventário integral agregado por `(name, errno)`; não substitui nem altera `syscalls_blocked`/`syscalls_executed` |
+| `syscalls_trace_truncated` | booleano | `true` quando o limite de 512 grupos omitiu registos ou um valor representativo excedeu 1024 caracteres |
+
+### Trace integral agregado
+
+Cada registo de `syscalls_trace` contém `name`, `args`, `result`, `errno`,
+`pid` e `count`. `count` é o número de chamadas no grupo `(name, errno)`;
+`args`, `result` e `pid` descrevem apenas o **primeiro exemplo observado**, pelo
+que a lista não é uma cronologia nem preserva os argumentos de cada chamada.
+Chamadas ainda incompletas têm `result: null`; valores não numéricos do strace,
+como `?` ou endereços hexadecimais, permanecem texto. `errno` é `null` nos
+resultados sem erro.
+
+O parser conserva no máximo 512 grupos e 1024 caracteres por valor
+representativo, assinalando qualquer corte em `syscalls_trace_truncated`. O
+strace também limita strings renderizadas a 256 bytes e pode usar as suas
+próprias abreviaturas (`...`). Assim, `detail=full` significa todas as syscalls
+capturáveis, não um dump ilimitado de memória ou argumentos. Se o strace não
+estiver disponível, ou em `light=true`, a lista fica vazia e a razão é
+declarada em `monitors_unavailable`; ausência de captura não é apresentada
+como truncamento. Em builds do strace que rejeitam a grafia `%all`, é feito
+um preflight benigno e usado `trace=all` (o equivalente integral); essa
+substituição fica registada em `isolation.notes` e no comando de replay.

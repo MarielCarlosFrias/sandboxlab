@@ -1,42 +1,44 @@
-"""`sandboxlab vm ...` — optional microVM management (spec §8.1).
+"""Gestão OFFLINE de imagens microVM e da sua cadeia de fornecimento.
 
-The VM image is NEVER downloaded without explicit consent: the exact size is
-shown and confirmed before anything happens. Integrity: SHA-256 from the
-published SHA256SUMS; minisign signature verified when available.
+Não existe um repositório público presumido nem qualquer fallback de download.
+Imagens locais são construídas com --from-local; imagens importadas só são
+instaladas depois de verificar minisign e todos os hashes com chaves explícitas.
 """
 
+# ruff: noqa: B008 -- Option/Argument são metadados declarativos do Typer.
 from __future__ import annotations
 
-import hashlib
-import io
 import json
 import os
 import shutil
-import tarfile
-import urllib.request
+import tempfile
 from pathlib import Path
 
 import typer
 
-vm_app = typer.Typer(help="Gestão da microVM opcional (isolamento nível 0).")
+vm_app = typer.Typer(
+    help="Gestão da microVM opcional (isolamento nível 0).", rich_markup_mode=None
+)
 
-REQUIRED_FILES = ("vmlinuz", "initrd.img")  # initramfs-only layout (D23)
+REQUIRED_FILES = ("vmlinuz", "initrd.img")
 
 
 def _vm_dir() -> Path:
     from ..core.config import vm_dir
 
-    d = vm_dir()
+    directory = vm_dir()
     try:
-        d.mkdir(parents=True, exist_ok=True)
+        directory.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        typer.secho(
-            f"Não consegui criar a pasta da VM {d}: {exc}",
-            fg=typer.colors.RED,
-            err=True,
-        )
-        raise typer.Exit(code=4)
-    return d
+        _fail(exc, "Não consegui criar a pasta da VM")
+    return directory
+
+
+def _fail(exc: Exception, prefix: str = "Falha") -> None:
+    message = getattr(exc, "message", str(exc))
+    code = getattr(exc, "exit_code", 4)
+    typer.secho(f"{prefix}: {message}", fg=typer.colors.RED, err=True)
+    raise typer.Exit(code=code)
 
 
 def _prereqs() -> list[str]:
@@ -69,102 +71,141 @@ def _accel() -> str:
     return "none"
 
 
-def _download(url: str, dest: Path) -> int:
-    """Stream download; returns bytes received. Caller confirms first."""
-    total = 0
-    with urllib.request.urlopen(url, timeout=60) as resp, dest.open("wb") as fh:
-        while chunk := resp.read(1 << 16):
-            fh.write(chunk)
-            total += len(chunk)
-    return total
+def _kernel(value: str) -> Path | None:
+    if not value:
+        return None
+    path = Path(value).expanduser()
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"O kernel '{value}' não é um ficheiro regular.")
+    return path
 
 
-def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        while chunk := fh.read(1 << 16):
-            h.update(chunk)
-    return h.hexdigest()
+def _build(from_local: bool, kernel: str, replace: bool) -> Path:
+    if not from_local:
+        raise ValueError("Fonte local não seleccionada.")
+    from ..vm.build import build_local_image
+
+    return build_local_image(kernel=_kernel(kernel), force=replace)
 
 
-def _safe_extract(tar_bytes: bytes, dest: Path) -> None:
-    """Extract only regular files, no absolute paths, no '..' (§16)."""
-    with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:*") as tar:
-        for member in tar.getmembers():
-            if not member.isfile():
-                continue
-            name = Path(member.name)
-            if name.is_absolute() or ".." in name.parts:
-                raise typer.BadParameter(f"Arquivo com caminho inseguro: {member.name}")
-        tar.extractall(dest, filter="data")
+def _import_image(
+    source_value: str,
+    public_key: Path,
+    signature: Path | None,
+    *,
+    replace: bool,
+) -> Path:
+    """Verify source and staged copy BEFORE replacing an installed image."""
+    from ..vm.build import IMAGE_FILES, _validate_version, activate_staged_image
+    from ..vm.signing import SIGNATURE_NAME, verify_image
 
-
-def _fetch_and_install(url: str, version: str, confirm_fn) -> None:
-    vdir = _vm_dir() / version
-    if vdir.is_dir():
-        typer.echo(f"Versão {version} já está instalada em {vdir}.")
-        return
-    vdir.mkdir(parents=True)
-
-    archive = vdir / "image.tar.gz"
-    typer.echo(f"A descarregar de {url} …")
+    source = Path(source_value).expanduser()
+    manifest = verify_image(source, public_key, signature)
+    version = _validate_version(manifest["version"])
+    base = _vm_dir()
+    destination = base / version
+    staging = Path(tempfile.mkdtemp(prefix=f".{version}.import-", dir=base))
     try:
-        size = _download(url, archive)
-    except OSError as exc:
-        typer.secho(f"Falha na descarga: {exc}", fg=typer.colors.RED, err=True)
-        shutil.rmtree(vdir, ignore_errors=True)
-        raise typer.Exit(code=3)
-    if not confirm_fn(
-        f"Descarregados {size / (1024 * 1024):.0f} MB. Verificar e instalar?"
-    ):
-        shutil.rmtree(vdir, ignore_errors=True)
-        raise typer.Exit(code=2)
+        for name in (*IMAGE_FILES, SIGNATURE_NAME):
+            origin = source / name
+            if name == SIGNATURE_NAME and signature is not None:
+                origin = signature
+            if origin.is_symlink() or not origin.is_file():
+                raise ValueError(f"Ficheiro de imagem ausente/inseguro: {origin}.")
+            shutil.copyfile(origin, staging / name)
+            (staging / name).chmod(0o644)
+        # Close the source-copy TOCTOU window: the exact staged bytes must
+        # still carry a valid signature and valid canonical hashes.
+        verify_image(staging, public_key)
+        result = activate_staged_image(staging, destination, replace=replace)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+    return result
 
-    # SHA-256 from the published SHA256SUMS next to the image.
-    sums_url = url.rsplit("/", 1)[0] + "/SHA256SUMS"
-    expected = ""
+
+def _install_command(
+    *,
+    from_local: bool,
+    kernel: str,
+    image: str | None,
+    url: str | None,
+    signature_url: str | None,
+    public_key: Path | None,
+    signature: Path | None,
+    replace: bool,
+) -> None:
     try:
-        with urllib.request.urlopen(sums_url, timeout=60) as resp:
-            for line in resp.read().decode("utf-8", errors="replace").splitlines():
-                digest, _, fname = line.partition("  ")
-                if fname.strip().lstrip("*") == url.rsplit("/", 1)[1]:
-                    expected = digest.strip()
-                    break
-    except OSError:
+        if from_local and (image or public_key or signature):
+            raise ValueError(
+                "--from-local não pode ser combinado com --image/chaves/assinatura."
+            )
+        if url:
+            if public_key is None:
+                raise ValueError(
+                    "--url exige --public-key fixada; nunca há chave implícita "
+                    "nem descarga sem verificação."
+                )
+            if image or from_local:
+                raise ValueError(
+                    "--url não pode ser combinado com --from-local ou --image."
+                )
+            from ..vm.remote import download_image_bundle
+
+            with tempfile.TemporaryDirectory(prefix="sandboxlab-url-import-") as tmp:
+                downloaded = download_image_bundle(
+                    url,
+                    Path(tmp),
+                    signature_url=signature_url,
+                    allow_insecure_loopback=False,
+                )
+                typer.echo("Descarregada a pasta; a verificar assinatura e hashes…")
+                destination = _import_image(
+                    str(downloaded), public_key, signature, replace=replace
+                )
+        elif from_local:
+            destination = _build(True, kernel, replace)
+        elif image:
+            if public_key is None:
+                raise ValueError(
+                    "Imagens importadas exigem --public-key; não há chave implícita."
+                )
+            if kernel:
+                raise ValueError("--kernel só é válido com --from-local.")
+            destination = _import_image(image, public_key, signature, replace=replace)
+        else:
+            typer.secho(
+                "Não há descarga implícita: --from-local constrói offline; "
+                "--image importa pasta local; --url exige HTTPS + --public-key "
+                "e verifica minisign + SHA256SUMS antes de instalar.\n"
+                "Escolhe uma fonte local explícita:\n"
+                "  sandboxlab vm install --from-local [--kernel CAMINHO]\n"
+                "  sandboxlab vm install --image PASTA --public-key CHAVE\n"
+                "Para criar a assinatura: sandboxlab vm sign PASTA --secret-key CHAVE",
+                fg=typer.colors.YELLOW,
+                err=True,
+            )
+            raise typer.Exit(code=3)
+    except typer.Exit:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- fronteira CLI
+        _fail(exc, "Imagem recusada/não instalada")
+    typer.secho(f"Imagem instalada em {destination}", fg=typer.colors.GREEN)
+    # Refresh the probe cache so vm_installed becomes true without a manual
+    # `sandboxlab probe --refresh` (the cache fingerprint does not include the
+    # VM directory contents). Never fail the install because of this.
+    try:
+        from ..probe import get_capabilities
+
+        get_capabilities(refresh=True)
+        typer.echo("Probe atualizada: a imagem instalada já conta para vm_installed.")
+    except Exception as exc:  # noqa: BLE001 -- nunca falhar a instalação por isto
         typer.secho(
-            "Aviso: SHA256SUMS indisponível — a verificação de integridade "
-            "foi saltada. NÃO instalem assim em produção.",
+            f"Aviso: a imagem instalou, mas o probe --refresh falhou ({exc}); "
+            "corre `sandboxlab probe --refresh` manualmente.",
             fg=typer.colors.YELLOW,
-        )
-    if expected and _sha256(archive) != expected:
-        shutil.rmtree(vdir, ignore_errors=True)
-        typer.secho(
-            "SHA-256 NÃO corresponde — imagem rejeitada e apagada.",
-            fg=typer.colors.RED,
             err=True,
         )
-        raise typer.Exit(code=4)
-
-    _safe_extract(archive.read_bytes(), vdir)
-    archive.unlink()
-    missing = [f for f in REQUIRED_FILES if not (vdir / f).is_file()]
-    if missing:
-        shutil.rmtree(vdir, ignore_errors=True)
-        typer.secho(
-            f"Imagem inválida: faltam {', '.join(missing)}.",
-            fg=typer.colors.RED,
-            err=True,
-        )
-        raise typer.Exit(code=4)
-    (vdir / "image.json").write_text(
-        json.dumps({"version": version, "accel": _accel()}, indent=2),
-        encoding="utf-8",
-    )
-    typer.secho(f"Imagem {version} instalada em {vdir}.", fg=typer.colors.GREEN)
-
-
-def _confirm(message: str) -> bool:
-    return typer.confirm(message)
 
 
 @vm_app.command("install")
@@ -172,90 +213,131 @@ def install(
     from_local: bool = typer.Option(
         False,
         "--from-local",
-        help="Constrói a imagem com recursos LOCAIS (kernel do host + "
-        "busybox + gcc). Nada é descarregado.",
+        help="Constrói offline com kernel, busybox e compilador locais.",
     ),
-    kernel: str = typer.Option(
-        "",
-        "--kernel",
-        help="Kernel do guest (bzImage) a usar em vez do kernel do host.",
+    kernel: str = typer.Option("", "--kernel", help="Kernel local alternativo."),
+    image: str | None = typer.Option(
+        None, "--image", help="Pasta de imagem local assinada a importar."
+    ),
+    url: str | None = typer.Option(
+        None,
+        "--url",
+        help="URL HTTPS da pasta de imagem assinada (exige --public-key).",
+    ),
+    signature_url: str | None = typer.Option(
+        None, "--signature-url", help="URL alternativa da assinatura minisign."
+    ),
+    public_key: Path | None = typer.Option(
+        None, "--public-key", help="Chave pública minisign local (obrigatória)."
+    ),
+    signature: Path | None = typer.Option(
+        None, "--signature", help="Assinatura local alternativa ao ficheiro na imagem."
     ),
 ) -> None:
-    """Verifica pré-requisitos e instala a imagem (com confirmação)."""
-    if from_local:
-        from pathlib import Path as _Path
+    """Constrói localmente ou importa uma imagem assinada (local ou HTTPS)."""
+    _install_command(
+        from_local=from_local,
+        kernel=kernel,
+        image=image,
+        url=url,
+        signature_url=signature_url,
+        public_key=public_key,
+        signature=signature,
+        replace=False,
+    )
 
-        from ..vm.build import build_local_image
 
-        kernel_path = None
-        if kernel:
-            kernel_path = _Path(kernel).expanduser()
-            if not kernel_path.is_file():
-                typer.secho(
-                    f"O kernel '{kernel}' não existe.", fg=typer.colors.RED, err=True
-                )
-                raise typer.Exit(code=3)
-        try:
-            dest = build_local_image(kernel=kernel_path)
-        except Exception as exc:  # noqa: BLE001 -- fronteira CLI devolve erro/exit code
-            message = getattr(exc, "message", str(exc))
-            code = getattr(exc, "exit_code", 3)
-            typer.secho(
-                f"Falha a construir a imagem local: {message}",
-                fg=typer.colors.RED,
-                err=True,
-            )
-            raise typer.Exit(code=code)
-        typer.secho(f"Imagem local instalada em {dest}", fg=typer.colors.GREEN)
-        return
+@vm_app.command("update")
+def update(
+    from_local: bool = typer.Option(False, "--from-local"),
+    kernel: str = typer.Option("", "--kernel"),
+    image: str | None = typer.Option(None, "--image"),
+    url: str | None = typer.Option(None, "--url"),
+    signature_url: str | None = typer.Option(None, "--signature-url"),
+    public_key: Path | None = typer.Option(None, "--public-key"),
+    signature: Path | None = typer.Option(None, "--signature"),
+) -> None:
+    """Actualiza com rebuild/cópia em staging e rollback da versão anterior."""
+    _install_command(
+        from_local=from_local,
+        kernel=kernel,
+        image=image,
+        url=url,
+        signature_url=signature_url,
+        public_key=public_key,
+        signature=signature,
+        replace=True,
+    )
 
-    problems = _prereqs()
-    if problems:
-        for p in problems:
-            typer.secho(p, fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=3)
 
-    url = os.environ.get("SANDBOXLAB_VM_URL", "").strip()
-    if not url:
-        typer.secho(
-            "O repositório oficial de imagens ainda não está publicado.\n"
-            "Para instalar a partir de uma fonte local/fiável, define:\n"
-            "  SANDBOXLAB_VM_URL=https://.../sandboxlab-vm-<versão>.tar.gz\n"
-            "(o arquivo tem de conter vmlinuz, initrd, rootfs.img e um "
-            "SHA256SUMS ao lado).",
-            fg=typer.colors.YELLOW,
-        )
-        raise typer.Exit(code=3)
+def _command_image(positional: str | None, option: str | None) -> Path:
+    if positional and option:
+        raise ValueError("Indica a imagem apenas uma vez (posicional ou --image).")
+    reference = option or positional
+    if not reference:
+        raise ValueError("Indica a PASTA da imagem (posicional ou --image).")
+    path = Path(reference).expanduser()
+    if path.is_dir() or path.is_absolute() or "/" in reference or "\\" in reference:
+        return path
+    from ..core.config import vm_dir
 
-    version = Path(url).name.replace(".tar.gz", "")
-    _fetch_and_install(url, version, _confirm)
+    return vm_dir() / reference
+
+
+@vm_app.command("sign")
+def sign(
+    image: str | None = typer.Argument(None, help="Pasta ou versão instalada."),
+    secret_key: Path = typer.Option(
+        ..., "--secret-key", help="Chave privada minisign local (0600)."
+    ),
+    image_option: str | None = typer.Option(None, "--image", help="Pasta da imagem."),
+) -> None:
+    """Assina SHA256SUMS; nunca gera nem escolhe chaves automaticamente."""
+    from ..vm.signing import sign_image
+
+    try:
+        source = _command_image(image, image_option)
+        output = sign_image(source, secret_key)
+    except Exception as exc:  # noqa: BLE001 -- fronteira CLI
+        _fail(exc, "Assinatura recusada")
+    typer.secho(f"Assinatura criada: {output}", fg=typer.colors.GREEN)
+
+
+@vm_app.command("verify")
+def verify(
+    image: str | None = typer.Argument(None, help="Pasta ou versão instalada."),
+    public_key: Path = typer.Option(
+        ..., "--public-key", help="Chave pública minisign local."
+    ),
+    image_option: str | None = typer.Option(None, "--image", help="Pasta da imagem."),
+    signature: Path | None = typer.Option(None, "--signature"),
+) -> None:
+    """Falha fechado se faltar minisign, assinatura, hash ou JSON canónico."""
+    from ..vm.signing import verify_image
+
+    try:
+        source = _command_image(image, image_option)
+        manifest = verify_image(source, public_key, signature)
+    except Exception as exc:  # noqa: BLE001 -- fronteira CLI
+        _fail(exc, "Verificação FALHOU")
+    typer.secho(
+        f"Imagem {manifest['version']} verificada: assinatura e hashes válidos.",
+        fg=typer.colors.GREEN,
+    )
 
 
 @vm_app.command("selftest")
 def selftest(
     no_build: bool = typer.Option(
-        False,
-        "--no-build",
-        help="Não construir a imagem se não estiver instalada.",
+        False, "--no-build", help="Não construir a imagem se não estiver instalada."
     ),
-    kernel: str = typer.Option(
-        "",
-        "--kernel",
-        help="Kernel do guest a usar na imagem local (opcional).",
-    ),
+    kernel: str = typer.Option("", "--kernel", help="Kernel local alternativo."),
 ) -> None:
-    """Executa uma microVM REAL e verifica o isolamento (evidência).
-
-    Arranca a VM, corre um programa estático dentro dela e confirma que o
-    programa correu, que o sistema de ficheiros do host não é visível,
-    que não há rede e que a pasta de trabalho é gravável.
-    """
-    from pathlib import Path as _Path
-
+    """Executa uma microVM REAL e verifica o isolamento (evidência)."""
     problems = _prereqs()
     if problems:
-        for p in problems:
-            typer.secho(p, fg=typer.colors.RED, err=True)
+        for problem in problems:
+            typer.secho(problem, fg=typer.colors.RED, err=True)
         raise typer.Exit(code=3)
 
     from ..core.config import vm_dir
@@ -274,19 +356,10 @@ def selftest(
             )
             raise typer.Exit(code=3)
         typer.echo("A construir a imagem local (compila o agente; ~10 s) …")
-        from ..vm.build import build_local_image
-
-        kernel_path = _Path(kernel).expanduser() if kernel else None
         try:
-            build_local_image(kernel=kernel_path)
-        except Exception as exc:  # noqa: BLE001 -- fronteira CLI devolve erro/exit code
-            message = getattr(exc, "message", str(exc))
-            typer.secho(
-                f"Falha a construir a imagem local: {message}",
-                fg=typer.colors.RED,
-                err=True,
-            )
-            raise typer.Exit(code=getattr(exc, "exit_code", 3))
+            _build(True, kernel, False)
+        except Exception as exc:  # noqa: BLE001 -- fronteira CLI
+            _fail(exc, "Falha a construir a imagem local")
 
     from ..probe import get_capabilities
     from ..vm.selftest import run_selftest
@@ -294,18 +367,13 @@ def selftest(
     caps = get_capabilities()
     if caps.vm_accel == "none":
         typer.secho(
-            "Sem aceleração de VM (KVM). Sem KVM a microVM arranca em TCG, "
-            "muito mais devagar — o resultado é válido mas lento.",
+            "Sem aceleração de VM (KVM). A microVM arranca em TCG, mais devagar.",
             fg=typer.colors.YELLOW,
         )
     try:
         result = run_selftest(caps)
-    except Exception as exc:  # noqa: BLE001 -- fronteira CLI devolve erro/exit code
-        message = getattr(exc, "message", str(exc))
-        typer.secho(
-            f"Falha no auto-teste da microVM: {message}", fg=typer.colors.RED, err=True
-        )
-        raise typer.Exit(code=getattr(exc, "exit_code", 4))
+    except Exception as exc:  # noqa: BLE001 -- fronteira CLI
+        _fail(exc, "Falha no auto-teste da microVM")
 
     typer.echo(f"imagem: {result.image_version}  arranque: {result.boot_ms} ms")
     for line in result.lines():
@@ -317,50 +385,93 @@ def selftest(
         typer.secho(
             "microVM OK: o isolamento verificado está de pé.", fg=typer.colors.GREEN
         )
-        raise typer.Exit(code=0)
+        return
     typer.secho("microVM FALHOU: ver as linhas acima.", fg=typer.colors.RED, err=True)
     raise typer.Exit(code=4)
 
 
 @vm_app.command("status")
 def status() -> None:
-    """Mostra a versão instalada e a aceleração disponível."""
-    d = _vm_dir()
-    images = [p for p in d.iterdir() if (p / "image.json").is_file()]
+    """Mostra as versões instaladas e a aceleração disponível."""
+    directory = _vm_dir()
+    images = [
+        path
+        for path in directory.iterdir()
+        if path.is_dir() and not path.is_symlink() and (path / "image.json").is_file()
+    ]
     if not images:
         typer.echo("Nenhuma imagem microVM instalada.")
-    for p in images:
+    for path in images:
         try:
-            meta = json.loads((p / "image.json").read_text(encoding="utf-8"))
+            meta = json.loads((path / "image.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             meta = {}
+        signed = (path / "SHA256SUMS.minisig").is_file()
         typer.echo(
-            f"{p.name}: aceleração={meta.get('accel', '?')} "
-            f"em {p} ({_dir_size(p):.0f} MB)"
+            f"{path.name}: kernel={meta.get('version', '?')} "
+            f"perfil={meta.get('kernel_profile', '?')} "
+            f"vsock={meta.get('vsock', '?')} "
+            f"9p={meta.get('9p', '?')} "
+            f"aceleração={meta.get('accel', '?')} "
+            f"assinatura={'presente' if signed else 'ausente'} "
+            f"em {path} ({_dir_size(path):.0f} MB)"
         )
     typer.echo(f"Aceleração detectada: {_accel()}")
 
 
-def _dir_size(p: Path) -> float:
-    total = sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+def _dir_size(path: Path) -> float:
+    total = sum(file.stat().st_size for file in path.rglob("*") if file.is_file())
     return total / (1024 * 1024)
 
 
-@vm_app.command("update")
-def update() -> None:
-    """Re-corre a instalação (descarrega a versão do SANDBOXLAB_VM_URL)."""
-    install()
+def _remove_one(path: Path) -> None:
+    if path.is_symlink() or not path.is_dir():
+        raise ValueError(f"Imagem ausente ou insegura: {path}.")
+    temporary = path.with_name(f".{path.name}.remove-{os.getpid()}")
+    if temporary.exists():
+        raise ValueError(f"Limpeza pendente impede remover {path}: {temporary}.")
+    os.replace(path, temporary)
+    try:
+        shutil.rmtree(temporary)
+    except OSError:
+        if not path.exists():
+            os.replace(temporary, path)
+        raise
 
 
 @vm_app.command("remove")
 def remove(
+    version: str | None = typer.Argument(
+        None, help="Versão a remover; omite para todas."
+    ),
     yes: bool = typer.Option(False, "--yes", help="Não pedir confirmação."),
 ) -> None:
-    """Apaga TODAS as imagens microVM locais."""
-    d = _vm_dir()
-    if not any(d.iterdir()):
-        typer.echo("Nada para remover.")
-        return
-    if yes or typer.confirm(f"Apagar tudo em {d}?"):
-        shutil.rmtree(d, ignore_errors=True)
-        typer.secho("Imagens removidas.", fg=typer.colors.GREEN)
+    """Remove uma versão ou todas as imagens, sem apagar locks de VMs activas."""
+    from ..vm.build import _validate_version
+
+    directory = _vm_dir()
+    try:
+        targets = (
+            [directory / _validate_version(version)]
+            if version
+            else [
+                path
+                for path in directory.iterdir()
+                if path.is_dir()
+                and not path.is_symlink()
+                and (path / "image.json").is_file()
+            ]
+        )
+        if not targets or (version and not targets[0].is_dir()):
+            typer.echo("Nada para remover.")
+            return
+        label = str(targets[0]) if version else f"{len(targets)} imagens em {directory}"
+        if not yes and not typer.confirm(f"Apagar {label}?"):
+            raise typer.Exit(code=2)
+        for target in targets:
+            _remove_one(target)
+    except typer.Exit:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- fronteira CLI
+        _fail(exc, "Remoção falhou")
+    typer.secho("Imagens removidas.", fg=typer.colors.GREEN)

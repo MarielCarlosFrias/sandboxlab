@@ -11,6 +11,7 @@ from sandboxlab.core.models import (
     ReportIsolation,
     ReportRequest,
     RunRequest,
+    SyscallTraceRecord,
 )
 from sandboxlab.report import builder
 
@@ -28,7 +29,15 @@ def _raw(**changes):
     return RawResult(**values)
 
 
-def _finish(tmp_path, monkeypatch, raw, detail="normal", files=None):
+def _finish(
+    tmp_path,
+    monkeypatch,
+    raw,
+    detail="normal",
+    files=None,
+    trace=None,
+    trace_truncated=False,
+):
     monkeypatch.setattr(builder, "save_report", lambda report: None)
     binary = tmp_path / "prog"
     binary.write_bytes(b"#!/bin/sh\n")
@@ -43,7 +52,11 @@ def _finish(tmp_path, monkeypatch, raw, detail="normal", files=None):
         workdir=tmp_path,
         sandbox_dir=tmp_path,
         writable_dir=tmp_path,
-        extra={"fs_diff_override": files or FileDiff()},
+        extra={
+            "fs_diff_override": files or FileDiff(),
+            "syscalls_trace": trace or [],
+            "syscalls_trace_truncated": trace_truncated,
+        },
     )
     return builder.finish_report(
         report,
@@ -99,3 +112,29 @@ def test_sandboxlab_limit_exit_code_is_independent_of_program_exit(
         assert report.sandboxlab_exit_code == 5
     else:
         assert report.sandboxlab_exit_code == 0
+
+
+def test_full_report_includes_trace_and_discloses_collection_truncation(
+    tmp_path, monkeypatch
+):
+    record = SyscallTraceRecord(
+        name="openat",
+        args='AT_FDCWD, "/work/a", O_RDONLY',
+        result=3,
+        pid=123,
+        count=2,
+    )
+    report = _finish(
+        tmp_path,
+        monkeypatch,
+        _raw(),
+        detail="full",
+        trace=[record],
+        trace_truncated=True,
+    )
+
+    assert report.syscalls_trace == [record]
+    assert report.syscalls_trace_truncated is True
+    warning = next(w for w in report.warnings if "detail=full" in w)
+    assert "syscalls_trace" in warning
+    assert not any("perfil não pede" in m for m in report.monitors_unavailable)

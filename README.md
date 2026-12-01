@@ -4,9 +4,30 @@ Sandbox **leve e descartável** para testar programas (binários, scripts,
 código gerado por IA) sem os instalar na tua máquina — com um relatório
 estruturado que humanos **e agentes de IA** conseguem consumir.
 
-- Humanos: CLI (GUI na fase 7).
-- Agentes de IA: CLI com `--json` (MCP na fase 6).
-- Linux com bubblewrap (nível 1); Windows na fase 10.
+- Humanos: CLI, GUI e consola Web `/web`.
+- Agentes de IA: CLI com `--json`, MCP, API e adaptador LLM explícito.
+- Linux com bubblewrap/microVM KVM; Windows com WSL2/WHPX quando disponível.
+
+**Guia completo de utilização:** [docs/USAGE.md](<docs/USAGE.md>).
+Inclui jobs, políticas, scheduler, subagentes, LLM, warm-pool e CI.
+
+## Instalação
+
+Do PyPI (release pública):
+
+```bash
+pip install sandboxlab          # CLI núcleo
+pip install "sandboxlab[api]"   # + API REST local e consola Web /web
+pip install "sandboxlab[gui]"   # + GUI desktop (PySide6)
+pip install "sandboxlab[mcp]"   # + servidor MCP para agentes de IA
+pip install "sandboxlab[dev]"   # + pytest, ruff, build, twine
+```
+
+Requisitos de sistema para isolamento real em Linux: `bubblewrap`, `strace`,
+`libseccomp2`; para a microVM (nível 0): KVM, `qemu-system-x86`, `mtools`,
+`dosfstools` e `minisign`. Em Windows: WSL2 para programas Linux e Windows
+Sandbox (Pro/Enterprise/Education) para `.exe`. Veja `sandboxlab probe` e
+`sandboxlab doctor` para o diagnóstico real da máquina.
 
 ## Instalação (desenvolvimento)
 
@@ -113,7 +134,7 @@ a API `GET/POST /settings`; os tetos do servidor MCP prevalecem sempre.
 | `staging_cache` | true | cache de staging (hardlinks) |
 | `keep_runs` | 200 | relatórios no histórico |
 
-## Windows (fase 10)
+## Windows
 
 O mesmo comando e o mesmo schema em Windows:
 
@@ -132,6 +153,25 @@ wsl --install                                    # antes do backend principal
 | 2 | Windows Sandbox (Pro/Enterprise/Education) |
 | 4 | Job Objects — **fraco**, só com `--allow-weak-isolation` |
 
+### `.exe` no Windows e no Linux
+
+Um `.exe` Windows (PE/COFF) só é executado como programa Windows num host
+Windows compatível. No Linux, o SandboxLab não o executa nativamente e não usa
+Wine como fallback. No Windows, use o perfil explícito `windows-sandbox`:
+
+```powershell
+.venv\Scripts\sandboxlab probe
+.venv\Scripts\sandboxlab run .\programa.exe --profile windows-sandbox --json
+```
+
+Este perfil restringe a seleção ao Windows Sandbox (nível 2), evita escolher
+WSL/microVM Linux por engano e falha fechado se o componente não existir. O
+Windows Sandbox não propaga o exit code (`exit_code=null`) e permite uma
+instância de cada vez. CPU/process quotas e monitorização de syscalls não são
+suportados por este backend e falham explicitamente quando solicitados.
+Job Objects é uma alternativa fraca, apenas com
+`--allow-weak-isolation`; WSL2 é para programas Linux, não para `.exe`.
+
 ## microVM (nível 0, opcional)
 
 A imagem local é montada a partir do **kernel do host** (ou de um kernel
@@ -142,7 +182,7 @@ fechado.
 
 ```bash
 sandboxlab vm install --from-local
-sandboxlab vm selftest      # 11 verificações: execução, isolamento, fugas e SHA
+sandboxlab vm selftest      # 12 verificações: execução, isolamento, fugas e SHA
 ```
 
 ## Interface gráfica
@@ -150,6 +190,56 @@ sandboxlab vm selftest      # 11 verificações: execução, isolamento, fugas e
 ```bash
 .venv/bin/sandboxlab gui     # 4 ecrãs: Executar, Resultado, Histórico, Sistema
 ```
+
+## Consola visual completa
+
+Depois de `sandboxlab api --port 8765`, abrir `http://127.0.0.1:8765/web`.
+A consola visual inclui separadores para Executar, Jobs, Políticas, Scheduler,
+Agentes e Sistema, incluindo aprovações one-shot, entrega RRULE, subagentes
+LLM, selftest e benchmarks frio/quente. Tem logs incrementais, artefactos de
+ficheiros, navegação por teclado, resumo de capacidades e opções de execução
+avançadas. A GUI desktop abre Resultado/Saída ao vivo durante a execução e
+inclui Diagnóstico, tema, histórico e replay. O token é o mesmo da API.
+
+## Análise e quality gates
+
+```bash
+sandboxlab runs compare BASE_ID NEW_ID --json
+sandboxlab runs verify NEW_ID --require-exit 0 --max-risk low --forbid-network --json
+```
+
+Compara saída, ficheiros, rede e syscalls sem declarar reprodutibilidade
+indevida. A verificação pós-execução devolve exit 1 quando uma regra falha,
+para CI e agentes. Na GUI, selecione duas execuções no Histórico e use
+**Comparar 2 execuções**. Ver [docs/ANALYSIS.md](<docs/ANALYSIS.md>).
+
+## Capacidades avançadas
+
+```bash
+# Diagnóstico e guia
+sandboxlab doctor --json
+sandboxlab guide --json
+
+# Jobs duráveis (submit não executa; work processa a fila)
+sandboxlab jobs submit ./ola.sh --profile vm-paranoico --json
+sandboxlab jobs work --json
+
+# Políticas e aprovações one-shot
+sandboxlab policy evaluate read --path /tmp/ficheiro --json
+sandboxlab policy audit --json
+
+# Scheduler e subagentes persistentes
+sandboxlab agents create worker --json
+sandboxlab schedule create "exemplo" "trabalho" --rrule $'DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY;COUNT=1' --json
+sandboxlab schedule run-once --agent worker --json
+
+# LLM só com configuração explícita
+export SANDBOXLAB_LLM_ENDPOINT=http://127.0.0.1:8000/v1/chat/completions
+export SANDBOXLAB_LLM_MODEL=local-model
+sandboxlab agents run llm-worker --message "Resume" --llm --json
+```
+
+O guia completo está em [docs/USAGE.md](<docs/USAGE.md>).
 
 O ecrã **Executar** aceita: programa (ficheiro **ou pasta**), ponto de
 entrada, argumentos, ficheiros de entrada, perfil, timeout, memória, CPU,
@@ -193,8 +283,9 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/unit/test_gui.py -q
 
 No Windows, os mesmos comandos geram `dist\sandboxlab.exe` e
 `dist\sandboxlab-gui.exe` (o PyInstaller **não** cruza plataformas: o
-`.exe` tem de ser construído numa máquina Windows — o CI faz isso
-automaticamente e publica os artefactos).
+`.exe` tem de ser construído numa máquina Windows — o workflow CI prepara
+isso quando executado numa máquina Windows; a execução remota ainda não foi
+corrida neste checkout).
 
 O binário da CLI **não** inclui o PySide6 (de propósito: é mais leve e
 corre em servidores); a GUI é um build separado.

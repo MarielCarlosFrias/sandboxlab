@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes.util
 import os
 import shutil
 import subprocess
@@ -199,7 +200,10 @@ def probe() -> Capabilities:
         overlay_works=overlay_works,
         overlay_works_unprivileged=overlay_unprivileged,
         systemd_run_user=_probe_systemd_run_user(),
-        seccomp=Path("/proc/sys/kernel/seccomp/actions_avail").is_file(),
+        seccomp=(
+            Path("/proc/sys/kernel/seccomp/actions_avail").is_file()
+            and ctypes.util.find_library("seccomp") is not None
+        ),
         podman=shutil.which("podman") is not None,
         docker=shutil.which("docker") is not None,
         kvm=kvm,

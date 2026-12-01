@@ -146,6 +146,11 @@ class PodmanBackend:
     ) -> RawResult:
         _validate_options(req, profile)
         network = req.network or profile.network
+        if network == NetworkMode.PROXY_LOG:
+            raise InvalidRequestError(
+                "PROXY_LOG só está disponível no backend bwrap; Podman não "
+                "oferece isolamento de proxy nesta execução."
+            )
         # A UUID prevents one run from killing another run's container. The
         # generated name is also the only identifier ever passed to kill.
         container_name = f"sandboxlab-{uuid.uuid4().hex}"

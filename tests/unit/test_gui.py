@@ -19,12 +19,15 @@ from PySide6.QtWidgets import QApplication
 from sandboxlab.core.models import (
     Capabilities,
     FileEntry,
+    NetworkMode,
     Report,
     ReportIsolation,
+    ReportReplay,
     ReportRequest,
     RiskLevel,
     RiskReport,
     RunRequest,
+    SyscallTraceRecord,
 )
 
 
@@ -83,6 +86,47 @@ def test_profiles_loaded_into_combo(window):
         window.profile_combo.itemText(i) for i in range(window.profile_combo.count())
     ]
     assert "strict" in items and "vm-paranoico" in items
+
+
+def test_windows_profile_omits_cpu_and_rejects_unsupported(window, monkeypatch):
+    captured = _capture_requests(monkeypatch)
+
+    class _Dummy:
+        def connect(self, *args, **kwargs):
+            pass
+
+    class FakeWorker:
+        def __init__(self, request, run_id=None):
+            self.finished_report = _Dummy()
+            self.failed = _Dummy()
+
+        def moveToThread(self, thread):
+            pass
+
+        def run(self):
+            pass
+
+    monkeypatch.setattr("sandboxlab.gui.main_window.RunWorker", FakeWorker)
+    window.binary_edit.setText("/x/prog.exe")
+    window.profile_combo.setCurrentText("windows-sandbox")
+    assert not window.cpu_slider.isEnabled()
+    window._start_run()
+    assert captured[0]["cpu_percent"] is None
+    stop_run_thread(window)
+
+    window.monitor_check.setChecked(True)
+    window.run_button.setEnabled(True)
+    window._start_run()
+    assert len(captured) == 1
+    assert "monitor_syscalls" in window.run_status.text()
+
+
+def test_windows_profile_has_backend_tooltip(window):
+    from PySide6.QtCore import Qt
+
+    index = window.profile_combo.findText("windows-sandbox")
+    assert index >= 0
+    assert "Windows Sandbox" in window.profile_combo.itemData(index, Qt.ToolTipRole)
 
 
 def test_default_profile_is_selected(window, monkeypatch):
@@ -168,6 +212,119 @@ def test_show_report_populates_result_tab(window):
     assert "olá do sandbox" in window.stdout_text.toPlainText()
     assert "erro do sandbox" in window.stderr_text.toPlainText()
     assert "Recursos" in window.resources_label.text()
+    assert window.save_report_button.isEnabled()
+    assert window.copy_report_button.isEnabled()
+    assert window.open_report_button.isEnabled()
+
+
+def test_append_live_output_moves_cursor_without_qt_enum_error(window):
+    window._append_log_line("stdout", "olá".encode())
+    window._append_log_line("stderr", b"aviso")
+    assert "olá" in window.stdout_text.toPlainText()
+    assert "aviso" in window.stderr_text.toPlainText()
+    assert window.stdout_text.textCursor().atEnd()
+
+
+def test_result_tab_separates_live_output_and_diagnostics(window):
+    assert [
+        window.result_tabs.tabText(i) for i in range(window.result_tabs.count())
+    ] == [
+        "Saída ao vivo",
+        "Diagnóstico",
+    ]
+    assert [
+        window.diagnostic_tabs.tabText(i) for i in range(window.diagnostic_tabs.count())
+    ] == ["Ficheiros", "Syscalls", "Rede", "Replay", "Comparação"]
+
+
+def test_comparison_result_opens_diagnostic_page(window):
+    window._on_comparison(
+        {
+            "left_run_id": "base1",
+            "right_run_id": "new2",
+            "classification": "changed",
+            "complete": True,
+            "identical": False,
+        }
+    )
+    assert window.centralWidget().currentIndex() == 1
+    assert window.result_tabs.currentIndex() == 1
+    assert window.diagnostic_tabs.currentWidget() is window.comparison_page
+    assert "changed" in window.comparison_summary.text()
+    assert "não prova de reprodutibilidade" in window.comparison_summary.text()
+    assert '"left_run_id": "base1"' in window.comparison_text.toPlainText()
+
+
+def test_comparison_worker_emits_structured_result(qapp, monkeypatch):
+    from sandboxlab.gui.main_window import ComparisonWorker
+
+    monkeypatch.setattr(
+        "sandboxlab.report.store.load_report", lambda run_id: {"run_id": run_id}
+    )
+
+    def compare(left, right):
+        return {
+            "left_run_id": left["run_id"],
+            "right_run_id": right["run_id"],
+            "classification": "identical",
+            "complete": True,
+        }
+
+    monkeypatch.setattr("sandboxlab.core.analysis.compare_reports", compare)
+    worker = ComparisonWorker("base1", "new2")
+    compared = []
+    failures = []
+    worker.compared.connect(compared.append)
+    worker.failed.connect(failures.append)
+    worker.run()
+    assert not failures
+    assert compared[0]["classification"] == "identical"
+    assert compared[0]["left_run_id"] == "base1"
+    assert compared[0]["right_run_id"] == "new2"
+
+
+def test_history_requires_exactly_two_runs_for_comparison(window):
+    from PySide6.QtCore import QItemSelectionModel
+
+    window._fill_history(
+        [
+            {
+                "run_id": "run1",
+                "started_at": "2026-01-01T00:00:00Z",
+                "binary": "/x/a",
+                "profile": "strict",
+                "exit_code": 0,
+                "risk": "low",
+            },
+            {
+                "run_id": "run2",
+                "started_at": "2026-01-02T00:00:00Z",
+                "binary": "/x/a",
+                "profile": "strict",
+                "exit_code": 0,
+                "risk": "low",
+            },
+        ]
+    )
+    model = window.history_table.selectionModel()
+    for row in (0, 1):
+        model.select(
+            window.history_table.model().index(row, 0),
+            QItemSelectionModel.SelectionFlag.Select
+            | QItemSelectionModel.SelectionFlag.Rows,
+        )
+    window._update_compare_selection()
+    assert len(window._selected_run_ids()) == 2
+    assert window.compare_history_btn.isEnabled()
+
+
+def test_run_failure_is_visible_in_result_tab(window):
+    window._on_run_failed("isolamento indisponível", 3)
+    assert window.centralWidget().currentIndex() == 1
+    assert window.result_tabs.currentIndex() == 0
+    assert "falhou" in window.summary_label.text()
+    assert "isolamento indisponível" in window.context_label.text()
+    assert not window.save_report_button.isEnabled()
 
 
 def test_run_tab_has_the_fields_a_developer_needs(window):
@@ -239,7 +396,16 @@ def test_gui_builds_a_valid_request_from_the_form(window, monkeypatch):
     monkeypatch.setattr("sandboxlab.gui.main_window.RunWorker", FakeWorker)
     window.binary_edit.setText("/x/prog.py")
     window.timeout_spin.setValue(0)
+    window._last_report = _report()
+    window.save_report_button.setEnabled(True)
+    window.stdout_text.setPlainText("resultado antigo")
     window._start_run()
+    assert window.centralWidget().currentIndex() == 1
+    assert window.result_tabs.currentIndex() == 0
+    assert window._last_report is None
+    assert window.stdout_text.toPlainText() == ""
+    assert not window.save_report_button.isEnabled()
+    assert window._run_id in window.summary_label.text()
     assert captured[0]["timeout_s"] is None  # 0 = the profile decides
     assert captured[0]["monitor_syscalls"] is False
     assert captured[0]["share_display"] is False
@@ -314,3 +480,138 @@ def test_history_tab_lists_saved_runs(window, tmp_path, monkeypatch):
 def test_light_mode_uses_brief_detail(window):
     window.light_check.setChecked(True)
     assert window.light_mode is True
+
+
+def test_result_tab_shows_replay_network_and_trace(window):
+    rep = _report()
+    rep.replay = ReportReplay(
+        command=["sandboxlab", "run", "/x/prog.py"],
+        replay="sandboxlab run /x/prog.py",
+        binary_sha256="b" * 64,
+    )
+    rep.network.mode = NetworkMode.NONE
+    rep.syscalls_trace = [
+        SyscallTraceRecord(name="openat", args='"/etc/shadow"', errno="EACCES", count=2)
+    ]
+    window._show_report(rep)
+    assert "sandboxlab run /x/prog.py" in window.replay_text.toPlainText()
+    assert window.trace_table.rowCount() == 1
+    assert "Rede: none" in window.context_label.text()
+    assert "b" * 64 in window.replay_text.toPlainText()
+
+
+def test_advanced_options_really_collapse_and_expand(window):
+    window._advanced_group.setChecked(False)
+    assert window.network_combo.isHidden()
+    window._advanced_group.setChecked(True)
+    assert not window.network_combo.isHidden()
+
+
+def test_danger_banner_tracks_weak_options(window):
+    window.display_check.setChecked(True)
+    assert not window.danger_banner.isHidden()
+    assert "isolamento" in window.danger_banner.text().lower()
+    window.display_check.setChecked(False)
+    assert window.danger_banner.isHidden()
+
+
+def test_close_requests_cancellation(window):
+    import threading
+
+    window._cancel = threading.Event()
+    window.close()
+    assert window._cancel.is_set()
+
+
+def test_advanced_options_reach_request(window, monkeypatch):
+    captured = _capture_requests(monkeypatch)
+
+    class _Dummy:
+        def connect(self, *args, **kwargs):
+            pass
+
+    class FakeWorker:
+        def __init__(self, request, run_id=None):
+            self.finished_report = _Dummy()
+            self.failed = _Dummy()
+
+        def moveToThread(self, thread):
+            pass
+
+        def run(self):
+            pass
+
+    monkeypatch.setattr("sandboxlab.gui.main_window.RunWorker", FakeWorker)
+    window.binary_edit.setText("/x/prog.py")
+    window._advanced_group.setChecked(True)
+    window.network_combo.setCurrentText("loopback")
+    window.processes_spin.setValue(32)
+    window._start_run()
+    assert captured[0]["network"] == "loopback"
+    assert captured[0]["max_processes"] == 32
+    stop_run_thread(window)
+
+
+def test_picker_resolves_selected_linux_symlink(window, tmp_path, monkeypatch):
+    target = tmp_path / "programa"
+    target.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    target.chmod(0o755)
+    link = tmp_path / "atalho"
+    link.symlink_to(target)
+    monkeypatch.setattr(
+        "sandboxlab.gui.main_window.QFileDialog.getOpenFileName",
+        lambda *args, **kwargs: (str(link), "Programas e scripts (*)"),
+    )
+    window._pick_binary()
+    assert window.binary_edit.text() == str(target)
+    assert "Symlink resolvido" in window.statusBar().currentMessage()
+
+
+def test_save_output_writes_stdout_and_stderr(window, tmp_path, monkeypatch):
+    target = tmp_path / "saida.txt"
+    monkeypatch.setattr(
+        "sandboxlab.gui.main_window.QFileDialog.getSaveFileName",
+        lambda *args, **kwargs: (str(target), "Texto (*.txt)"),
+    )
+    window.stdout_text.setPlainText("olá Linux")
+    window.stderr_text.setPlainText("aviso")
+    window._save_output()
+    data = target.read_text(encoding="utf-8")
+    assert "===== stdout =====" in data
+    assert "olá Linux" in data
+    assert "===== stderr =====" in data
+    assert "aviso" in data
+
+
+def test_open_report_folder_uses_validated_run_directory(window, tmp_path, monkeypatch):
+    from PySide6 import QtGui
+
+    from sandboxlab.core import runlog
+
+    monkeypatch.setattr(runlog, "run_dir", lambda run_id: tmp_path)
+    opened = []
+    monkeypatch.setattr(
+        QtGui.QDesktopServices,
+        "openUrl",
+        lambda url: opened.append(url) or True,
+    )
+    window._last_report = _report()
+    window._open_report_folder()
+    assert opened[0].toLocalFile() == str(tmp_path)
+
+
+def test_form_state_does_not_persist_arguments(window, monkeypatch):
+    saved = {}
+
+    class FakeSettings:
+        def setValue(self, key, value):
+            saved[key] = value
+
+        def sync(self):
+            pass
+
+    monkeypatch.setattr(window, "_settings", lambda: FakeSettings())
+    window.args_edit.setText("--password secreto")
+    window._save_form_state()
+    assert "args" not in saved
+    assert saved["binary"] == window.binary_edit.text()

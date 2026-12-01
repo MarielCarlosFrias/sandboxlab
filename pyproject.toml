@@ -8,8 +8,36 @@ version = "0.1.0"
 description = "Sandbox leve e descartável para executar e analisar programas com relatório estruturado (Linux e Windows)."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
 authors = [{ name = "SandboxLab contributors" }]
+keywords = [
+    "sandbox",
+    "isolation",
+    "bubblewrap",
+    "qemu",
+    "microvm",
+    "seccomp",
+    "wsl",
+    "windows-sandbox",
+    "ai-agent",
+    "report",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Security",
+    "Topic :: System :: Operating System",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+]
 dependencies = [
     "pydantic>=2.5",
     "typer>=0.9",
@@ -32,6 +60,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 "sandboxlab.profiles" = ["builtin/*.toml"]
 "sandboxlab.vm" = ["agent.c", "init.c"]
+"sandboxlab.web" = ["static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -39,4 +68,7 @@ addopts = "-q"
 markers = [
     "needs_bwrap: testes que precisam de bwrap funcional (correm fora do sandbox do agente)",
     "needs_vm: testes que precisam da microVM (KVM + qemu + imagem instalada)",
+    "needs_minisign: testes que precisam do executável minisign real",
+    "needs_podman: testes reais de Podman rootless",
+    "needs_windows: testes reais de Windows/WSL/WHPX",
 ]

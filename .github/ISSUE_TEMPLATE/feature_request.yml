@@ -1,0 +1,26 @@
+name: Feature request
+description: Propor uma nova capacidade
+title: "[feat] "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema que isto resolve
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposta
+      description: Inclui impacto em isolamento/segurança. Novas opções que
+        enfraquecem isolamento têm de ser explícitas e falhar fechadas.
+    validations:
+      required: true
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: Confirmação
+      options:
+        - label: Li e aceito que a proposta não enfraquece o isolamento por omissão
+          required: true

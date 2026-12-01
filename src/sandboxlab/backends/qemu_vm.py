@@ -29,6 +29,7 @@ import signal
 import socket
 import subprocess
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,9 @@ AGENT_IO_TIMEOUT_S = 60
 #: Guest layout — identical to the bwrap sandbox (§8.3.1).
 SANDBOX_DIR = "/sandbox"
 WORK_DIR = "/work"
+BUNDLE_DIR = "/bundle"
+NINEP_ENV = "SANDBOXLAB_VM_9P"
+_NINEP_TAGS = ("hostusr", "payload", "bundle")
 
 
 def qemu_binary() -> str | None:
@@ -81,6 +85,60 @@ def initrd_path(img: Path) -> Path:
     return img / "initrd.img"
 
 
+def _tsc_khz_from_cpuinfo(text: str) -> int | None:
+    for line in text.splitlines():
+        if line.lower().startswith("model name") and "@" in line:
+            try:
+                frequency = (
+                    line.rsplit("@", 1)[1]
+                    .strip()
+                    .split()[0]
+                    .replace("GHz", "")
+                    .replace("MHz", "")
+                    .strip()
+                )
+                if "GHz" in line:
+                    return round(float(frequency) * 1_000_000)
+                if "MHz" in line:
+                    return round(float(frequency) * 1000)
+            except (ValueError, IndexError):
+                pass
+    for line in text.splitlines():
+        if line.lower().startswith("cpu mhz"):
+            try:
+                mhz = float(line.split(":", 1)[1].strip())
+            except (ValueError, IndexError):
+                return None
+            return round(mhz * 1000) if mhz > 0 else None
+    return None
+
+
+def _host_tsc_khz() -> int | None:
+    """Best-effort invariant TSC frequency, not the current turbo frequency."""
+    if os.name != "posix":
+        return None
+    try:
+        base = Path("/sys/devices/system/cpu/cpu0/cpufreq/base_frequency")
+        if base.is_file():
+            value = int(base.read_text(encoding="ascii").strip())
+            if value > 0:
+                return value
+    except (OSError, ValueError):
+        pass
+    try:
+        return _tsc_khz_from_cpuinfo(Path("/proc/cpuinfo").read_text(encoding="utf-8"))
+    except OSError:
+        return None
+
+
+def _image_kernel_profile(img: Path) -> str:
+    try:
+        data = json.loads((img / "image.json").read_text(encoding="utf-8"))
+        return str(data.get("kernel_profile", "standard"))
+    except (OSError, ValueError):
+        return "standard"
+
+
 def build_qemu_command(
     req: RunRequest,
     ctx: RunContext,
@@ -90,6 +148,7 @@ def build_qemu_command(
     guest_cid: int,
     input_disk: Path | None = None,
     console_log: Path | None = None,
+    ninep_mounts: dict[str, Path] | None = None,
 ) -> list[str]:
     """Pure, unit-testable argv for the VM boot (spec §8.1.2)."""
     memory_mb = max(64, min(req.memory_mb or 256, 2048))
@@ -105,6 +164,22 @@ def build_qemu_command(
             machine = ["-machine", "q35"]
         vsock_device = f"vhost-vsock-pci,guest-cid={guest_cid}"
 
+    append = "console=ttyS0 quiet rdinit=/init"
+    if _image_kernel_profile(img) == "minimal":
+        tsc_khz = _host_tsc_khz()
+        if tsc_khz is None:
+            raise IsolationUnavailableError(
+                "Não consegui determinar a frequência TSC do host para a imagem "
+                "minimal. Usa a imagem de kernel completa."
+            )
+        append += f" tsc_early_khz={tsc_khz} sandboxlab_no_rtc=1"
+    if ninep_mounts is not None:
+        if set(ninep_mounts) != set(_NINEP_TAGS):
+            raise InternalError(
+                "Exports 9p incompletos: são obrigatórios hostusr, payload e bundle."
+            )
+        append += " sandboxlab_9p=1"
+
     cmd = [
         "qemu-system-x86_64",
         *machine,
@@ -116,7 +191,7 @@ def build_qemu_command(
         "-initrd",
         str(initrd_path(img)),
         "-append",
-        "console=ttyS0 quiet rdinit=/init",
+        append,
         "-m",
         f"{memory_mb}",
         "-smp",
@@ -133,6 +208,27 @@ def build_qemu_command(
             "-drive",
             f"file={img / 'rootfs.img'},format=raw,readonly=on,if=virtio",
         ]
+    if ninep_mounts is not None:
+        # Every export is deliberate and read-only on BOTH the QEMU server and
+        # the guest mount. No host root/home/etc is ever supplied implicitly.
+        for tag in _NINEP_TAGS:
+            host_path = ninep_mounts[tag]
+            if not host_path.is_absolute() or not host_path.is_dir():
+                raise InternalError(f"Export 9p inválido para {tag}: {host_path}")
+            if tag == "hostusr" and host_path != Path("/usr"):
+                raise InternalError("O export hostusr só pode conter /usr.")
+            # QEMU keyval escapes a literal comma by doubling it.
+            path_value = str(host_path).replace(",", ",,")
+            cmd += [
+                "-fsdev",
+                f"local,id={tag},path={path_value},security_model=none,readonly=on",
+                "-device",
+                (
+                    f"virtio-9p-device,fsdev={tag},mount_tag={tag}"
+                    if microvm
+                    else f"virtio-9p-pci,fsdev={tag},mount_tag={tag}"
+                ),
+            ]
     if input_disk is not None:
         # Read-only disk with the program + inputs (§8.1.2). On microvm the
         # disk is a virtio-mmio device; on q35 it is a PCI virtio-blk.
@@ -455,14 +551,278 @@ def _output_limit(profile: Profile, settings: Any) -> int:
 
 
 def _validate_vm_request(req: RunRequest) -> None:
-    if req.binary.is_dir() or req.entrypoint:
+    if req.binary.is_symlink():
         raise InvalidRequestError(
-            "O backend qemu-microvm ainda não executa bundles/pastas nem "
-            "entrypoint. Fornece um ficheiro executável; para bundles usa "
-            "um backend com suporte de overlayfs."
+            "O programa/bundle não pode ser uma ligação simbólica."
         )
+    if req.binary.is_dir():
+        # detect_entrypoint performs the lexical, symlink and resolved-path
+        # containment checks. With no explicit entrypoint it applies the same
+        # candidate order as the other backends.
+        _host_entrypoint(req)
+        return
+    if req.entrypoint:
+        raise InvalidRequestError("entrypoint só é válido para um bundle/pasta.")
     if not req.binary.is_file():
         raise InvalidRequestError(f"O programa não é um ficheiro regular: {req.binary}")
+
+
+def _host_entrypoint(req: RunRequest) -> Path:
+    """Regular host file for a single program or a contained bundle entry."""
+    if not req.binary.is_dir():
+        return req.binary
+    from ..core.bundle import detect_entrypoint
+
+    entry = detect_entrypoint(req.binary, req.entrypoint)
+    candidate = req.binary / entry
+    if candidate.is_symlink() or not candidate.is_file():
+        raise InvalidRequestError(
+            f"O entrypoint do bundle não é um ficheiro regular: {candidate}"
+        )
+    return candidate
+
+
+def _image_9p_status(img: Path) -> str:
+    """Old manifests deliberately mean unknown, never optimistic enablement."""
+    try:
+        data = json.loads((img / "image.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "unknown"
+    status = data.get("9p", "unknown")
+    return status if isinstance(status, str) else "unknown"
+
+
+def _qemu_9p_problem(caps: Capabilities) -> str | None:
+    """Probe the installed QEMU without confusing fsdev help's exit 1."""
+    binary = qemu_binary()
+    if binary is None:
+        return "qemu-system-x86_64 indisponível"
+    device = "virtio-9p-device" if caps.vm_accel == "kvm" else "virtio-9p-pci"
+    try:
+        device_help = subprocess.run(
+            [binary, "-device", f"{device},help"],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        fsdev_help = subprocess.run(
+            [binary, "-fsdev", "local,help"],
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"sondagem 9p do QEMU falhou: {exc}"
+    device_text = (device_help.stdout + device_help.stderr).decode(
+        "utf-8", errors="replace"
+    )
+    fsdev_text = (fsdev_help.stdout + fsdev_help.stderr).decode(
+        "utf-8", errors="replace"
+    )
+    if device_help.returncode != 0 or "mount_tag" not in device_text:
+        return f"QEMU sem {device}"
+    # QEMU 10.2 prints local fsdev options and exits 1 for this help query.
+    if "fsdev options" not in fsdev_text or "security_model" not in fsdev_text:
+        return "QEMU sem fsdev local para 9p"
+    return None
+
+
+def _select_9p(img: Path, caps: Capabilities) -> tuple[bool, str | None]:
+    """Return (enabled, explicit fallback reason); required mode fails closed."""
+    mode = os.environ.get(NINEP_ENV, "auto").strip().lower() or "auto"
+    aliases = {
+        "0": "off",
+        "false": "off",
+        "no": "off",
+        "off": "off",
+        "1": "required",
+        "true": "required",
+        "yes": "required",
+        "on": "required",
+        "required": "required",
+        "auto": "auto",
+    }
+    if mode not in aliases:
+        raise InvalidRequestError(
+            f"{NINEP_ENV} deve ser auto, 0 ou 1 (valor atual: {mode!r})."
+        )
+    mode = aliases[mode]
+    if mode == "off":
+        return False, "9p desativado explicitamente por SANDBOXLAB_VM_9P=0"
+
+    problem: str | None = None
+    status = _image_9p_status(img)
+    if status != "builtin":
+        problem = (
+            f"imagem declara 9p={status!r}; é necessário rebuild com "
+            "CONFIG_NET_9P=y, CONFIG_NET_9P_VIRTIO=y e CONFIG_9P_FS=y"
+        )
+    elif not Path("/usr").is_dir():
+        problem = "/usr não existe no anfitrião para o export read-only"
+    else:
+        problem = _qemu_9p_problem(caps)
+    if problem is not None and mode == "required":
+        raise IsolationUnavailableError(
+            f"9p foi exigido mas não está disponível: {problem}"
+        )
+    if problem is not None:
+        return False, problem
+    return True, None
+
+
+def _path_within(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def _program_argv_for(req: RunRequest, use_9p: bool) -> tuple[list[str], str | None]:
+    """Return actual guest argv and the optional direct-mount target."""
+    from ..vm.protocol import ProtocolError, safe_guest_path
+
+    if not use_9p:
+        if req.binary.is_dir():
+            raise IsolationUnavailableError(
+                "Bundles precisam do transporte 9p; o fallback VFAT/vsock "
+                "mantém apenas programas de um ficheiro. Faz rebuild da imagem "
+                "com suporte 9p ou usa outro backend."
+            )
+        if req.interpreter or req.binary.suffix.lower() in (
+            ".py",
+            ".sh",
+            ".bat",
+            ".cmd",
+        ):
+            # Detect real shebangs before refusing: ola.sh and existing shell
+            # programs must retain their legacy VFAT/vsock behavior.
+            from .bwrap import detect_program_kind
+
+            kind = detect_program_kind(req.binary)
+            if req.interpreter or kind not in ("elf", "shebang"):
+                raise IsolationUnavailableError(
+                    "Este programa precisa de um interpretador/caminho direto "
+                    "9p. O fallback VFAT/vsock continua disponível para ELF e "
+                    "shebangs, mas não houve uma conversão silenciosa."
+                )
+        return [f"{SANDBOX_DIR}/{req.binary.name}", *req.args], None
+
+    from .bwrap import detect_program_kind, program_argv
+
+    entry = _host_entrypoint(req)
+    kind = detect_program_kind(entry)
+    if req.binary.is_dir():
+        target = f"{BUNDLE_DIR}/{entry.relative_to(req.binary).as_posix()}"
+    else:
+        target = f"{SANDBOX_DIR}/{req.binary.name}"
+    argv = program_argv(kind, req, target)
+    if kind == "python" and not req.interpreter:
+        # Do not attempt __pycache__ writes on a read-only export.
+        argv.insert(1, "-B")
+    try:
+        safe_guest_path(target)
+        safe_guest_path(argv[0])
+    except ProtocolError as exc:
+        raise InvalidRequestError(str(exc)) from exc
+    if not any(_path_within(target, root) for root in (SANDBOX_DIR, BUNDLE_DIR)):
+        raise InvalidRequestError(f"Entrypoint fora dos mounts explícitos: {target}")
+    if not any(
+        _path_within(argv[0], root)
+        for root in (SANDBOX_DIR, BUNDLE_DIR, "/usr", "/bin", "/sbin")
+    ):
+        raise InvalidRequestError(
+            "O executável/interpretador tem de pertencer a /usr, /bin, "
+            f"{SANDBOX_DIR} ou {BUNDLE_DIR}; caminhos arbitrários são recusados."
+        )
+    if kind == "python" and not Path("/usr/bin/python3").is_file():
+        raise IsolationUnavailableError(
+            "Python dinâmico pedido, mas /usr/bin/python3 não existe no anfitrião."
+        )
+    if req.binary.is_dir() and argv[0] == target and not os.access(entry, os.X_OK):
+        raise InvalidRequestError(
+            "O entrypoint do bundle executado diretamente precisa da permissão "
+            "de execução; o export 9p é read-only e não altera a origem."
+        )
+    return argv, target
+
+
+def _stage_9p_mounts(
+    req: RunRequest, workdir: Path, stage_root: Path | None = None
+) -> dict[str, Path]:
+    """Create the sole per-run payload export without reading bytes into JSON."""
+    from ..vm.protocol import ProtocolError, safe_member_name
+
+    root = stage_root or workdir
+    payload = root / "payload"
+    empty_bundle = root / "empty-bundle"
+    if stage_root is not None:
+        for directory in (payload, empty_bundle, root / "bundle"):
+            if directory.exists():
+                if not directory.is_dir() or directory.is_symlink():
+                    raise InternalError(f"Staging 9p inseguro: {directory}")
+                for child in directory.iterdir():
+                    if child.is_symlink() or not child.is_dir():
+                        child.unlink()
+                    else:
+                        shutil.rmtree(child)
+    try:
+        payload.mkdir(mode=0o755, exist_ok=True)
+        empty_bundle.mkdir(mode=0o755, exist_ok=True)
+        if stage_root is not None:
+            (root / "bundle").mkdir(mode=0o755, exist_ok=True)
+        sources = [*req.input_files]
+        if not req.binary.is_dir():
+            sources.insert(0, req.binary)
+        seen: set[str] = set()
+        for source in sources:
+            if source.is_symlink() or not source.is_file():
+                raise InvalidRequestError(
+                    f"Entrada 9p não é um ficheiro regular: {source}"
+                )
+            name = safe_member_name(source.name)
+            if name in seen:
+                raise InvalidRequestError(f"Nomes duplicados no payload 9p: {name}")
+            seen.add(name)
+            destination = payload / name
+            shutil.copy2(source, destination)
+            # Private copies can be made readable/executable without changing
+            # the request's source. Large files are streamed by copy2.
+            destination.chmod(0o755 if source == req.binary else 0o644)
+    except ProtocolError as exc:
+        raise InvalidRequestError(str(exc)) from exc
+    except OSError as exc:
+        raise InternalError(f"Falha a preparar o payload 9p: {exc}") from exc
+    mounts = {
+        "hostusr": Path("/usr"),
+        "payload": payload,
+        "bundle": (
+            root / "bundle"
+            if stage_root is not None
+            else (req.binary if req.binary.is_dir() else empty_bundle)
+        ),
+    }
+    if stage_root is not None and req.binary.is_dir():
+        bundle = root / "bundle"
+        for current, dirs, files in os.walk(req.binary, followlinks=False):
+            for name in [*dirs, *files]:
+                if (Path(current) / name).is_symlink():
+                    raise InvalidRequestError(
+                        f"Bundles quentes não permitem symlinks: {Path(current) / name}"
+                    )
+        shutil.copytree(req.binary, bundle, symlinks=True, dirs_exist_ok=True)
+        mounts["bundle"] = bundle
+    return mounts
+
+
+def _ninep_mount_details(mounts: dict[str, Path]) -> list[dict[str, Any]]:
+    guests = {"hostusr": "/usr", "payload": SANDBOX_DIR, "bundle": BUNDLE_DIR}
+    return [
+        {
+            "tag": tag,
+            "host_path": str(mounts[tag]),
+            "guest_path": guests[tag],
+            "transport": "9p",
+            "readonly": True,
+        }
+        for tag in _NINEP_TAGS
+    ]
 
 
 def _cpu_limit_note(req: RunRequest) -> str | None:
@@ -475,9 +835,28 @@ def _cpu_limit_note(req: RunRequest) -> str | None:
     )
 
 
+@dataclass
+class WarmLease:
+    """A leased QEMU owned by a warm pool, never by the individual run."""
+
+    lease_id: str
+    proc: Any
+    cid: int
+    cid_handle: object
+    stage_root: Path
+    console_log: Path
+    command: list[str]
+    pool_boot_ms: int
+    uses: int = 0
+    broken: bool = False
+
+
 class QemuVmBackend:
     name = "qemu-microvm"
     isolation_level = 0
+
+    def __init__(self, warm_pool: Any = None) -> None:
+        self.warm_pool = warm_pool
 
     def is_available(self, caps: Capabilities) -> bool:
         if not caps.vm_installed:
@@ -509,12 +888,16 @@ class QemuVmBackend:
         profile: Profile,
         report: Report,
         settings: Any = None,
+        image: Path | None = None,
     ) -> Report:
         _validate_vm_request(req)
-        img = self._require_ready(caps)
+        img = image if image is not None else self._require_ready(caps)
 
         workdir = ctx_workdir(report.run_id)
+        warm_lease: WarmLease | None = None
         try:
+            if self.warm_pool is not None:
+                warm_lease = self.warm_pool.acquire()
             boot_ms, raw, fs_entries = self._run_in_vm(
                 req,
                 workdir,
@@ -523,6 +906,7 @@ class QemuVmBackend:
                 profile=profile,
                 settings=settings,
                 run_id=report.run_id,
+                warm_lease=warm_lease,
             )
 
             from ..core.models import FileDiff, FileEntry
@@ -532,9 +916,16 @@ class QemuVmBackend:
             report.vm = {
                 "image_version": _image_version(img),
                 "boot_ms": boot_ms,
+                **getattr(self, "_vm_details", {"transport": "vsock", "mounts": []}),
             }
             ctx = _ctx_for(workdir)
-            ctx.extra["program_argv"] = [f"{SANDBOX_DIR}/{req.binary.name}", *req.args]
+            ctx.extra["program_argv"] = list(
+                getattr(
+                    self,
+                    "_last_program_argv",
+                    [f"{SANDBOX_DIR}/{req.binary.name}", *req.args],
+                )
+            )
             # D42: what the host launched (qemu argv) belongs in the report.
             if getattr(self, "_launched_command", None):
                 ctx.extra["command"] = list(self._launched_command)
@@ -553,7 +944,13 @@ class QemuVmBackend:
                 ],
             )
             return finish_report(report, raw, req, profile, ctx)
+        except Exception:
+            if warm_lease is not None:
+                warm_lease.broken = True
+            raise
         finally:
+            if warm_lease is not None:
+                self.warm_pool.release(warm_lease, reusable=not warm_lease.broken)
             if not req.keep:
                 shutil.rmtree(workdir, ignore_errors=True)
 
@@ -566,6 +963,7 @@ class QemuVmBackend:
         profile: Profile | None = None,
         settings: Any = None,
         run_id: str | None = None,
+        warm_lease: WarmLease | None = None,
     ):
         import base64
 
@@ -576,14 +974,34 @@ class QemuVmBackend:
         profile = profile or _profile_placeholder()
         run_id = run_id or run_id_from_workdir(workdir.name)
         timeout_s = int(req.timeout_s or profile.timeout_s or 30)
-        cid, cid_handle = reserve_guest_cid(run_id)
-        proc: subprocess.Popen | None = None
+        cid, cid_handle = (
+            reserve_guest_cid(run_id)
+            if warm_lease is None
+            else (warm_lease.cid, warm_lease.cid_handle)
+        )
+        proc: subprocess.Popen | None = warm_lease.proc if warm_lease else None
         agent: VsockAgent | None = None
         qemu_stderr: Any = None
         capture = _OutputCapture(run_id, _output_limit(profile, settings))
         boot_ms = 0
         exec_started: float | None = None
         sampler: ResourceSampler | None = None
+        fallback_note: str | None = None
+        self._vm_details = {
+            "transport": "vsock",
+            "control_transport": "vsock",
+            "payload_transport": "vsock",
+            "mounts": [],
+        }
+        if warm_lease is not None:
+            self._vm_details.update(
+                {
+                    "warm_pool": True,
+                    "lease_id": warm_lease.lease_id,
+                    "pool_boot_ms": warm_lease.pool_boot_ms,
+                }
+            )
+        self._last_program_argv: list[str] = []
 
         def monitors() -> list[str]:
             notes = [
@@ -593,6 +1011,8 @@ class QemuVmBackend:
             cpu_note = _cpu_limit_note(req)
             if cpu_note:
                 notes.append(cpu_note)
+            if fallback_note:
+                notes.append(fallback_note)
             return notes
 
         def raw_result(
@@ -624,31 +1044,109 @@ class QemuVmBackend:
 
         syscalls: list[str] = []
         try:
-            input_disk = self._build_input_disk(req, workdir)
-            console_log = workdir / "console.log"
-            cmd = build_qemu_command(
-                req,
-                _ctx_for(workdir),
-                profile,
-                caps,
-                img,
-                cid,
-                input_disk,
-                console_log,
+            use_9p, fallback_reason = _select_9p(img, caps)
+            argv, direct_program_path = _program_argv_for(req, use_9p)
+            if warm_lease is not None and not use_9p:
+                raise IsolationUnavailableError(
+                    "O warm-pool requer 9p; não existe fallback quente para VFAT/vsock."
+                )
+            ninep_mounts = (
+                _stage_9p_mounts(
+                    req,
+                    workdir,
+                    stage_root=warm_lease.stage_root if warm_lease else None,
+                )
+                if use_9p
+                else None
+            )
+            input_disk = None if use_9p else self._build_input_disk(req, workdir)
+            payload_transport = (
+                "9p" if use_9p else ("vfat" if input_disk is not None else "vsock")
+            )
+            transport = (
+                "9p+vsock"
+                if use_9p
+                else ("vfat+vsock" if input_disk is not None else "vsock")
+            )
+            mounts = (
+                _ninep_mount_details(ninep_mounts)
+                if ninep_mounts is not None
+                else (
+                    [
+                        {
+                            "tag": "inputs",
+                            "host_path": str(input_disk),
+                            "guest_path": "/inputs",
+                            "transport": "vfat",
+                            "readonly": True,
+                        }
+                    ]
+                    if input_disk is not None
+                    else []
+                )
+            )
+            self._vm_details = {
+                "transport": transport,
+                "control_transport": "vsock",
+                "payload_transport": payload_transport,
+                "mounts": mounts,
+            }
+            if warm_lease is not None:
+                self._vm_details.update(
+                    {
+                        "warm_pool": True,
+                        "lease_id": warm_lease.lease_id,
+                        "pool_boot_ms": warm_lease.pool_boot_ms,
+                    }
+                )
+            if fallback_reason:
+                self._vm_details["fallback_reason"] = fallback_reason
+                fallback_note = (
+                    f"9p indisponível ({fallback_reason}); "
+                    f"fallback explícito para {transport}"
+                )
+            self._last_program_argv = list(argv)
+            console_log = (
+                warm_lease.console_log
+                if warm_lease is not None
+                else workdir / "console.log"
+            )
+            cmd = (
+                list(warm_lease.command)
+                if warm_lease is not None
+                else build_qemu_command(
+                    req,
+                    _ctx_for(workdir),
+                    profile,
+                    caps,
+                    img,
+                    cid,
+                    input_disk,
+                    console_log,
+                    ninep_mounts,
+                )
             )
             self._launched_command = list(cmd)
             self._image_dir = str(img)
             try:
-                qemu_stderr = open(  # noqa: SIM115 -- fechado no finally
-                    workdir / "qemu.stderr.log", "wb"
+                qemu_stderr = (
+                    open(  # noqa: SIM115 -- fechado no finally
+                        workdir / "qemu.stderr.log", "wb"
+                    )
+                    if warm_lease is None
+                    else None
                 )
                 boot_started = time.monotonic()
-                proc = subprocess.Popen(
-                    cmd,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=qemu_stderr,
-                    start_new_session=True,
+                proc = (
+                    subprocess.Popen(
+                        cmd,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=qemu_stderr,
+                        start_new_session=True,
+                    )
+                    if warm_lease is None
+                    else warm_lease.proc
                 )
             except OSError as exc:
                 raise InternalError(f"Não consegui iniciar o QEMU: {exc}") from exc
@@ -664,33 +1162,42 @@ class QemuVmBackend:
                     f"{exc.message}\nÚltimas linhas da consola do guest:\n"
                     f"{console_tail(console_log)}"
                 ) from exc
-            boot_ms = int((time.monotonic() - boot_started) * 1000)
+            boot_ms = (
+                0
+                if warm_lease is not None
+                else int((time.monotonic() - boot_started) * 1000)
+            )
             if agent is None:
+                if warm_lease is not None:
+                    warm_lease.broken = True
                 return boot_ms, raw_result(exit_code=None, cancelled=True), []
 
             try:
-                prog_name = safe_member_name(req.binary.name)
-                argv = [f"{SANDBOX_DIR}/{prog_name}", *req.args]
                 inputs: list[tuple[str, bytes]] = []
-                for f in req.input_files:
-                    if not f.is_file():
-                        raise InvalidRequestError(
-                            f"Entrada não é um ficheiro regular: {f}"
-                        )
-                    inputs.append((safe_member_name(f.name), f.read_bytes()))
                 program = None
-                if input_disk is None:
-                    program = req.binary.read_bytes()
-                    if len(program) > 8 * 1024 * 1024:
-                        raise InternalError(
-                            "Programa > 8 MB: sem mtools, a entrega por vsock "
-                            "está limitada a 8 MB (instala os pacotes 'mtools' "
-                            "e 'dosfstools')."
-                        )
+                if direct_program_path is None:
+                    # Legacy VFAT/vsock path, byte-for-byte compatible with the
+                    # previous protocol. 9p never enters this branch.
+                    safe_member_name(req.binary.name)
+                    for f in req.input_files:
+                        if not f.is_file():
+                            raise InvalidRequestError(
+                                f"Entrada não é um ficheiro regular: {f}"
+                            )
+                        inputs.append((safe_member_name(f.name), f.read_bytes()))
+                    if input_disk is None:
+                        program = req.binary.read_bytes()
+                        if len(program) > 8 * 1024 * 1024:
+                            raise InternalError(
+                                "Programa > 8 MB: este fallback vsock está limitado a "
+                                "8 MB; o disco VFAT (Python puro, sem mtools) cobre "
+                                "entradas maiores quando o 9p está desligado."
+                            )
                 message = build_exec_message(
                     argv,
                     program=program,
                     inputs=inputs,
+                    program_path=direct_program_path,
                     limits={
                         "timeout_s": timeout_s,
                         "memory_mb": req.memory_mb,
@@ -804,6 +1311,13 @@ class QemuVmBackend:
                             agent_error = str(msg.get("message", "erro desconhecido"))
                             break
 
+            if warm_lease is not None and (
+                cancelled
+                or agent_error is not None
+                or transport_error is not None
+                or host_timed_out
+            ):
+                warm_lease.broken = True
             if cancelled:
                 return boot_ms, raw_result(exit_code=None, cancelled=True), []
             if agent_error is not None:
@@ -831,19 +1345,17 @@ class QemuVmBackend:
             capture.close()
             if agent is not None:
                 agent.close()
-            if proc is not None:
+            if proc is not None and warm_lease is None:
                 _kill(proc)
-            release_guest_cid(cid_handle)
+            if warm_lease is None:
+                release_guest_cid(cid_handle)
 
     def _build_input_disk(self, req: RunRequest, workdir: Path) -> Path | None:
         """Sized/read-only FAT input disk; every tool failure is explicit."""
-        if shutil.which("mcopy") is None:
-            return None  # documented base64/vsock fallback
-        if shutil.which("mkfs.vfat") is None:
-            raise InternalError(
-                "Encontrei mcopy mas falta mkfs.vfat; instala 'dosfstools' "
-                "ou remove 'mtools' para usar a entrega por vsock."
-            )
+        # Pure-Python FAT16 writer (vm/fatdisk.py): no mtools/dosfstools
+        # dependency. The guest mounts /dev/vda read-only at /inputs.
+        from ..vm.fatdisk import FatDiskError, build_fat_image
+
         files = [req.binary, *req.input_files]
         names: set[str] = set()
         total = 0
@@ -860,53 +1372,14 @@ class QemuVmBackend:
             except OSError as exc:
                 raise InternalError(f"Não consegui medir {file}: {exc}") from exc
 
-        mib = 1024 * 1024
-        # Data + 25% for FAT/cluster slack + 1 MiB metadata, MiB aligned and
-        # with the historical 8 MiB minimum. Reject impossible images clearly.
-        needed = total + max(mib, total // 4) + mib
-        size_bytes = max(8 * mib, ((needed + mib - 1) // mib) * mib)
-        if size_bytes > 4095 * mib:
-            raise InternalError(
-                f"Entradas demasiado grandes para o disco VFAT da VM ({total} bytes)."
-            )
-        size_mb = size_bytes // mib
         disk = workdir / "inputs.vfat"
+        workdir.mkdir(parents=True, exist_ok=True)
         try:
-            with disk.open("wb") as fh:
-                fh.truncate(size_bytes)
+            build_fat_image([(f.name, f.read_bytes()) for f in files], disk)
+        except FatDiskError as exc:
+            raise InvalidRequestError(str(exc)) from exc
         except OSError as exc:
-            raise InternalError(
-                f"Não consegui criar {disk} ({size_mb} MiB): {exc}"
-            ) from exc
-
-        def run_tool(argv: list[str], timeout: int) -> subprocess.CompletedProcess:
-            try:
-                return subprocess.run(
-                    argv, capture_output=True, timeout=timeout, check=False
-                )
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                raise InternalError(
-                    f"Falha a executar {argv[0]} para o disco VFAT: {exc}"
-                ) from exc
-
-        mkfs = run_tool(["mkfs.vfat", str(disk)], 30)
-        if mkfs.returncode != 0:
-            detail = (mkfs.stderr + mkfs.stdout).decode("utf-8", errors="replace")[:500]
-            raise InternalError(
-                f"mkfs.vfat falhou para o disco de {size_mb} MiB "
-                f"(entradas={total} bytes): {detail}"
-            )
-        mcopy = run_tool(
-            ["mcopy", "-i", str(disk), "-n", *[str(f) for f in files], "::/"], 60
-        )
-        if mcopy.returncode != 0:
-            detail = (mcopy.stderr + mcopy.stdout).decode("utf-8", errors="replace")[
-                :500
-            ]
-            raise InternalError(
-                "Falha a criar o disco de entradas da VM (mcopy; "
-                f"disco={size_mb} MiB, entradas={total} bytes): {detail}"
-            )
+            raise InternalError(f"Não consegui escrever {disk}: {exc}") from exc
         return disk
 
 

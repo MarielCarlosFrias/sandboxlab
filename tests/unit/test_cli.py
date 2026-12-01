@@ -33,3 +33,12 @@ def test_cli_preserves_profile_omission_and_explicit_strict(monkeypatch):
     assert omitted.exit_code == 0, omitted.output
     assert explicit.exit_code == 0, explicit.output
     assert seen == [None, "strict"]
+
+
+def test_cli_version_flag():
+    from sandboxlab import __version__
+
+    runner = CliRunner()
+    result = runner.invoke(app, ["--version"])
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == f"sandboxlab {__version__}"

@@ -1,0 +1,15 @@
+--- a/arch/x86/kernel/tsc.c
++++ b/arch/x86/kernel/tsc.c
+@@ -1449,6 +1449,12 @@ static bool __init determine_cpu_tsc_frequencies(bool early)
+ 	/* Make sure that cpu and tsc are not already calibrated */
+ 	WARN_ON(cpu_khz || tsc_khz);
+ 
++	if (early && tsc_early_khz) {
++		/* An explicitly supplied frequency needs no PIT calibration. */
++		cpu_khz = tsc_early_khz;
++		tsc_khz = tsc_early_khz;
++		return true;
++	}
+ 	if (early) {
+ 		cpu_khz = x86_platform.calibrate_cpu();
+ 		if (tsc_early_khz) {
