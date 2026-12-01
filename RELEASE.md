@@ -4,6 +4,27 @@ Este projeto publica no PyPI e em releases do repositório remoto. Neste
 momento o checkout local **não tem remote configurado** e nenhuma release foi
 publicada; os passos abaixo são o plano executável assim que existir remote.
 
+## Estado atual (rehearsal local, 2026-12-01)
+
+Feito e verificado nesta máquina, sem remote público:
+
+- ./scripts/ci_local.sh verde (Ruff, format, **750 testes passados / 6 skips**,
+  wheel + sdist).
+- python -m build + twine check dist/* → PASSED.
+- Instalação real do wheel num venv limpo: --version, profiles, probe e run
+  real via bwrap OK.
+- sandboxlab vm selftest real: 12/12 OK.
+- Ramo feat/advanced-platform fundido no master e tag v0.1.0 criada.
+- Push de master + tag provado contra um origin bare local (plumbing OK);
+  o workflow release.yml corre no push da tag v* num remote real.
+
+Pendente e IMPOSSÍVEL nesta máquina (não há remote nem credenciais):
+
+- [ ] URL real do remote (GitHub ou equivalente) em "git remote add origin".
+- [ ] [project.urls] no pyproject.toml com esse URL.
+- [ ] Projeto criado no PyPI + Trusted Publishing (OIDC) ligado ao repositório.
+- [ ] git push origin master --tags → dispara CI e, na tag, a release/PyPI.
+
 ## 0. Pré-requisitos (uma vez)
 
 1. Criar o repositório remoto (GitHub ou equivalente) e adicionar o remote:
