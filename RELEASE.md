@@ -15,8 +15,9 @@ Feito e verificado nesta máquina, sem remote público:
   real via bwrap OK.
 - sandboxlab vm selftest real: 12/12 OK.
 - Ramo feat/advanced-platform fundido no master e tag v0.1.0 criada.
-- Push de master + tag provado contra um origin bare local (plumbing OK);
-  o workflow release.yml corre no push da tag v* num remote real.
+- Push de master + tag provado contra um origin bare local (plumbing OK;
+  esse origin de rehearsal foi removido depois). Num remote real, o workflow
+  release.yml corre no push da tag v*.
 
 Pendente e IMPOSSÍVEL nesta máquina (não há remote nem credenciais):
 
