@@ -221,8 +221,11 @@ virtio-mmio) arranca em ~0,3–0,5 s. Até lá, o relatório diz o valor real
   o `.config` for legível; se o `.config` não for legível (kernel
   descarregado), aceita e regista `"vsock": "unknown"` — o arranque falha
   de forma visível na consola do guest.
-- O **disco de entradas** (mtools) continua por usar: `mcopy` não está
-  instalado → o programa e as entradas vão por vsock (teto 8 MB).
+- ~~Disco de entradas com mtools~~ **CONCLUÍDO**: `vm/fatdisk.py` escreve a
+  imagem VFAT16 em Python puro (determinístico, fail-closed); o guest monta
+  `/dev/vda` read-only em `/inputs`. Sem mtools nem dosfstools; o fallback
+  vsock (teto 8 MB) continua para quando o 9p está desligado e o disco não
+  cabe.
 - O `inputs_b64` entrega ficheiros até 8 MB no total; acima disso, erro
   claro (exit 4).
 - A suite de fuga do bwrap (scripts Python) **não** corre na VM (não há
@@ -275,12 +278,13 @@ virtio-mmio) arranca em ~0,3–0,5 s. Até lá, o relatório diz o valor real
    backend; exit 3 sem backend. **Bundles no Windows já suportados**:
    Windows Sandbox mapeia a pasta read-only; WSL2 copia para a distro com
    limite. Falta a microVM em Windows (`q35` + `vhost-vsock-pci`).
-3. **Repositório oficial de imagens + assinatura minisign** (§8.1.1–3):
-   pipeline de build da imagem, URL publicado, `vm install` por defeito;
-   até lá `SANDBOXLAB_VM_URL`/`--from-local` são o caminho.
-4. **Disco de entradas sem mtools** — escrever a FAT em Python puro
-   (ou usar `mkfs.vfat` + escrita própria) para que o programa chegue
-   pelo disco read-only como a spec manda (§8.1.2), em vez de vsock.
+3. ~~Repositório público de imagens~~ **PARCIALMENTE RESOLVIDO**:
+   `vm install --url HTTPS --public-key CHAVE` descarrega por HTTPS com cap de
+   tamanho, redirects só HTTPS e ativa só após minisign + SHA256SUMS com chave
+   fixada (testado com servidor local). Falta publicar um URL oficial real
+   (requer infra de alojamento própria; não inventar).
+4. ~~Disco de entradas sem mtools~~ **CONCLUÍDO** (ver nota acima): FAT16 em
+   Python puro, montado read-only em `/inputs` no guest.
 5. **Syscalls de verdade (seccomp user-notify)** — hoje é observação via
    strace (D17); bloquear de fato com supervisor SECCOMP_USER_NOTIF e
    preencher `syscalls_blocked` com bloqueios reais.

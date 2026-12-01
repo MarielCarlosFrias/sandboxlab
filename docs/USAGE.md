@@ -34,6 +34,22 @@ rootless em cache. Windows/WSL/WHPX não está disponível e não é simulado.
 O selftest executa uma microVM real e verifica 12 propriedades de isolamento.
 O benchmark frio medido nesta máquina foi `vm_boot.p95=392,1 ms`.
 
+Gestão da imagem da microVM:
+
+```bash
+sandboxlab vm status                                  # kernel/perfil/vsock/9p/assinatura
+sandboxlab vm install --from-local                    # build offline local
+sandboxlab vm install --url https://HOST/imagem --public-key chave.pub
+sandboxlab vm verify PASTA --public-key chave.pub     # verifica antes de instalar
+```
+
+`--url` exige HTTPS (HTTP de loopback só com `SANDBOXLAB_ALLOW_INSECURE_IMPORT=1`,
+só para testes), cap de tamanho, redirects apenas para HTTPS e chave pública
+minisign **fixada**; a imagem só ativa depois de assinatura + SHA256SUMS
+válidos. O disco de entradas VFAT (fallback quando o 9p está desligado) é
+escrito em Python puro (`vm/fatdisk.py`), sem `mtools`/`dosfstools`, e o guest
+monta-o read-only em `/inputs`.
+
 ## Executar programas e bundles
 
 ```bash
