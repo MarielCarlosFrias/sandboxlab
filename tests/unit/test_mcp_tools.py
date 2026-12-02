@@ -2,6 +2,7 @@
 
 import json
 from datetime import UTC
+from pathlib import Path
 
 import pytest
 
@@ -231,3 +232,159 @@ def test_unknown_profile_reported(cfg):
     result = tools.tool_sandbox_run("/x", profile="nao-existe")
     assert result["exit_code"] == 2
     assert "não existe" in result["error"]
+
+
+# --- settings / logs / cancel surfaces ------------------------------------
+
+
+@pytest.fixture
+def isolated_settings(cfg, monkeypatch):
+    from sandboxlab.core.settings import Settings
+
+    path = cfg / "settings.json"
+    monkeypatch.setattr(Settings, "path", classmethod(lambda cls: path))
+    return path
+
+
+def test_settings_get_returns_defaults_and_caps(isolated_settings):
+    result = tools.tool_sandbox_settings()
+    assert "settings" in result
+    assert "server_caps" in result
+    assert not isolated_settings.exists()
+    assert result["settings"]["keep_runs"] >= 1
+    assert result["note"] == tools.UNTRUSTED_NOTE
+
+
+def test_settings_set_persists_and_applies_caps(isolated_settings):
+    result = tools.tool_sandbox_settings(
+        action="set", values={"keep_runs": 7, "max_timeout_s": 1800}
+    )
+    assert "error" not in result, result
+    persisted = json.loads(isolated_settings.read_text())
+    assert persisted["keep_runs"] == 7
+    caps = result["server_caps"]
+    assert persisted["max_timeout_s"] == min(1800, caps["max_timeout_s"])
+
+
+def test_settings_reset_restores_defaults(isolated_settings):
+    tools.tool_sandbox_settings(action="set", values={"keep_runs": 3})
+    result = tools.tool_sandbox_settings(action="reset")
+    assert "error" not in result, result
+    persisted = json.loads(isolated_settings.read_text())
+    assert persisted["keep_runs"] != 3 or result["settings"]["keep_runs"] != 3
+
+
+def test_settings_unknown_action_is_rejected(isolated_settings):
+    result = tools.tool_sandbox_settings(action="delete")
+    assert result["exit_code"] == 2
+    assert "action" in result["error"]
+
+
+def test_settings_invalid_value_is_reported(isolated_settings):
+    result = tools.tool_sandbox_settings(action="set", values={"nao_existe": 1})
+    assert result["exit_code"] == 2
+    assert "nao_existe" in result["error"]
+
+
+def test_settings_write_failure_is_reported(isolated_settings, monkeypatch):
+    from sandboxlab.core.settings import Settings
+
+    def explode(self):
+        raise OSError("disco cheio")
+
+    monkeypatch.setattr(Settings, "save", explode)
+    result = tools.tool_sandbox_settings(action="set", values={"keep_runs": 5})
+    assert result["exit_code"] == 4
+    assert "disco cheio" in result["error"]
+
+
+@pytest.fixture
+def fake_runlog(monkeypatch):
+    from sandboxlab.core import runlog
+
+    monkeypatch.setattr(runlog, "stdout_path", lambda run_id: cfg_path(run_id, "out"))
+    monkeypatch.setattr(runlog, "stderr_path", lambda run_id: cfg_path(run_id, "err"))
+    monkeypatch.setattr(
+        runlog,
+        "tail",
+        lambda path, offset, limit=0: (
+            (f"saída-{Path(path).name}", False)
+            if str(path).endswith("-out")
+            else (f"erro-{Path(path).name}", False)
+        ),
+    )
+
+
+def cfg_path(run_id: str, kind: str):
+    return Path(f"/tmp/{run_id}-{kind}")
+
+
+def test_logs_returns_output_without_background_error(cfg, fake_runlog):
+    tools._BACKGROUND_ERRORS.clear()
+    result = tools.tool_sandbox_logs("run-ok")
+    assert result["run_id"] == "run-ok"
+    assert result["untrusted"] is True
+    assert result["stdout"].startswith("saída-")
+    assert result["stderr"].startswith("erro-")
+    assert "done" not in result
+
+
+def test_logs_surfaces_background_failure(cfg, fake_runlog):
+    tools._BACKGROUND_ERRORS.clear()
+    tools._BACKGROUND_ERRORS["run-falhado"] = {
+        "error": "falhou antes de arrancar",
+        "exit_code": 4,
+    }
+    try:
+        result = tools.tool_sandbox_logs("run-falhado")
+    finally:
+        tools._BACKGROUND_ERRORS.clear()
+    assert result["done"] is True
+    assert result["error"] == "falhou antes de arrancar"
+    assert result["exit_code"] == 4
+
+
+def test_cancel_without_running_job_reports_404(cfg):
+    result = tools.tool_sandbox_cancel("run-inexistente")
+    assert result["exit_code"] == 404
+    assert "run-inexistente" in result["error"]
+
+
+def test_cancel_running_job(cfg, monkeypatch):
+    from sandboxlab.core import cancel as cancel_registry
+
+    monkeypatch.setattr(cancel_registry, "cancel", lambda run_id: True)
+    assert tools.tool_sandbox_cancel("run-ativo") == {
+        "run_id": "run-ativo",
+        "cancelled": True,
+    }
+
+
+def test_background_error_is_exposed_then_cleared(cfg):
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(binary="/bin/true", args=[], profile="strict")
+    tools._BACKGROUND_ERRORS.clear()
+    tools._record_background_error(
+        "run-bg",
+        request,
+        "strict",
+        "2026-01-01T00:00:00Z",
+        RuntimeError("rebentou"),
+    )
+    try:
+        report = tools.tool_get_report("run-bg")
+        assert report["exit_code"] == 4
+        assert report["done"] is True
+        assert "rebentou" in report["error"]
+        assert report["untrusted_note"] == tools.UNTRUSTED_NOTE
+        assert tools._background_error("run-bg") is not None
+        assert tools.tool_get_report("run-bg")["done"] is True
+    finally:
+        tools._BACKGROUND_ERRORS.clear()
+
+
+def test_diff_fs_missing_run_reports_error(cfg):
+    result = tools.tool_diff_fs("run-inexistente")
+    assert result["exit_code"] != 0
+    assert "error" in result
