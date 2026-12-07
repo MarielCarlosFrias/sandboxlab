@@ -103,11 +103,15 @@ def test_ws_logs_requires_token(client):
     client.post("/run", json={"binary": str(prog)}, headers={"X-API-Token": token})
     runs = client.get("/runs", headers={"X-API-Token": token}).json()
     run_id = runs[0]["run_id"]
-    with client.websocket_connect(f"/runs/{run_id}/logs?token=errado") as ws:
+    with client.websocket_connect(
+        f"/runs/{run_id}/logs?token={token}"  # token na URL já não autentica
+    ) as ws:
         msg = ws.receive()
         assert msg.get("type") == "websocket.close"
         assert msg.get("code", 4401) == 4401
-    with client.websocket_connect(f"/runs/{run_id}/logs?token={token}") as ws:
+    with client.websocket_connect(
+        f"/runs/{run_id}/logs", headers={"X-API-Token": token}
+    ) as ws:
         data = ws.receive_json()
         assert data["untrusted"] is True
         assert data["stdout"] == "resultado"

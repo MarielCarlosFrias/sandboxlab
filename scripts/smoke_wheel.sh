@@ -73,12 +73,16 @@ PY
 "$VENV/bin/python" - <<'PY'
 import importlib.resources
 
-checks = {
-    "sandboxlab.profiles": "builtin/strict.toml",
-    "sandboxlab.web": "static/index.html",
-    "sandboxlab.vm": "agent.c",
-}
-for package, relative in checks.items():
+checks = [
+    ("sandboxlab.profiles", "builtin/strict.toml"),
+    ("sandboxlab.profiles", "builtin/windows-sandbox.toml"),
+    ("sandboxlab.web", "static/index.html"),
+    ("sandboxlab.vm", "agent.c"),
+    ("sandboxlab.vm", "init.c"),
+    ("sandboxlab.vm", "kernel-minimal.fragment"),
+    ("sandboxlab.vm", "patches/0001-tsc-early-khz-skip-calibration.patch"),
+]
+for package, relative in checks:
     resource = importlib.resources.files(package).joinpath(relative)
     if not resource.is_file():
         raise SystemExit(f"dado em falta na wheel: {package}/{relative}")

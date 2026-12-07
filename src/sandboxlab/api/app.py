@@ -4,7 +4,7 @@ Security model:
 - the server binds 127.0.0.1, never a public interface
 - a token is generated on first start and saved with 0600 permissions
   (<data_dir>/sandboxlab/api_token); every endpoint requires it
-  (X-API-Token header, Authorization: Bearer, or ?token= for WebSockets)
+  (X-API-Token header or Authorization: Bearer; never in the URL)
 - the same core pydantic models are used — the API is a thin client (§4)
 """
 
@@ -126,7 +126,13 @@ class RunAPIRequest(BaseModel):
     timeout_s: int | None = Field(default=None, ge=MIN_TIMEOUT_S, le=MAX_TIMEOUT_S)
     memory_mb: int | None = Field(default=None, ge=16)
     cpu_percent: int | None = Field(default=None, ge=1, le=100)
+    max_processes: int | None = Field(default=None, ge=1, le=4096)
     network: NetworkMode | None = None
+    detail: str | None = None
+    fields: list[str] | None = None
+    interpreter: str | None = None
+    fs_writable_paths: list[Path] = Field(default_factory=list)
+    light: bool = False
     input_files: list[Path] = Field(default_factory=list)
     entrypoint: str | None = None
     run_id: str | None = None
@@ -136,6 +142,13 @@ class RunAPIRequest(BaseModel):
     share_display: bool = False
     share_audio: bool = False
     allow_weak_isolation: bool = False
+
+    @field_validator("detail")
+    @classmethod
+    def _valid_detail(cls, value: str | None) -> str | None:
+        if value is not None and value not in ("brief", "normal", "full"):
+            raise ValueError("detail tem de ser brief, normal ou full")
+        return value
 
     @field_validator("run_id")
     @classmethod
@@ -779,6 +792,23 @@ def create_app(
             raise HTTPException(404, f"Não há execução em curso '{run_id}'.")
         return {"run_id": run_id, "cancelled": True}
 
+    @app.get("/profiles", dependencies=[Depends(auth)])
+    def list_profiles() -> list[dict]:
+        """Perfis disponíveis — a consola web preenche os seletores daqui."""
+        from ..profiles.loader import load_profiles
+
+        profiles = load_profiles()
+        return [
+            {
+                "name": profiles[name].name,
+                "description": profiles[name].description,
+                "min_isolation_level": profiles[name].min_isolation_level,
+                "network": profiles[name].network.value,
+                "builtin": profiles[name].builtin,
+            }
+            for name in sorted(profiles)
+        ]
+
     @app.get("/settings", dependencies=[Depends(auth)])
     def get_settings() -> dict:
         """As definições atuais (limites, perfil por omissão, cache)."""
@@ -857,7 +887,12 @@ def create_app(
     @app.websocket("/runs/{run_id}/logs")
     async def ws_logs(ws: WebSocket, run_id: str) -> None:
         await ws.accept()
-        supplied = ws.query_params.get("token") or ws.headers.get("x-api-token", "")
+        # O token nunca vai na URL (logs/histórico): só headers, como no REST.
+        supplied = ws.headers.get("x-api-token", "")
+        if not supplied:
+            authorization = ws.headers.get("authorization", "")
+            if authorization.lower().startswith("bearer "):
+                supplied = authorization[7:].strip()
         if not _token_matches(supplied, token):
             await ws.close(code=4401)
             return

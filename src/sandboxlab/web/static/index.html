@@ -43,6 +43,7 @@
         <button id="tab-schedule-button" class="tab" data-tab="schedule" role="tab" aria-controls="tab-schedule" aria-selected="false">Scheduler</button>
         <button id="tab-agents-button" class="tab" data-tab="agents" role="tab" aria-controls="tab-agents" aria-selected="false">Agentes</button>
         <button id="tab-system-button" class="tab" data-tab="system" role="tab" aria-controls="tab-system" aria-selected="false">Sistema</button>
+        <button id="tab-analysis-button" class="tab" data-tab="analysis" role="tab" aria-controls="tab-analysis" aria-selected="false">Análise</button>
       </nav>
 
       <section id="tab-run" class="tab-panel" role="tabpanel" aria-labelledby="tab-run-button">
@@ -60,6 +61,7 @@
                 <option value="vm-paranoico">vm-paranoico</option>
                 <option value="build">build</option>
                 <option value="lenient">lenient</option>
+                <option value="windows-sandbox">windows-sandbox</option>
               </select>
               <label for="run-args">Argumentos</label>
               <input id="run-args" placeholder="--flag valor">
@@ -79,7 +81,24 @@
                 <option value="proxy-log">proxy-log</option>
                 <option value="allow">allow</option>
               </select>
+              <label for="run-max-processes">Máx. processos</label>
+              <input id="run-max-processes" type="number" min="1" max="4096" placeholder="do perfil">
+              <label for="run-detail">Detalhe do relatório</label>
+              <select id="run-detail">
+                <option value="normal">normal</option>
+                <option value="brief">brief</option>
+                <option value="full">full</option>
+              </select>
+              <label for="run-interpreter">Interpretador</label>
+              <input id="run-interpreter" placeholder="ex.: /usr/bin/python3">
+              <label for="run-inputs">Ficheiros de entrada (um caminho por linha)</label>
+              <textarea id="run-inputs" rows="2" placeholder="/home/user/dados.txt"></textarea>
+              <label for="run-writable">Pastas graváveis do host (separadas por ;)</label>
+              <input id="run-writable" placeholder="/home/user/projeto">
+              <label for="run-fields">Campos do relatório (separados por ,)</label>
+              <input id="run-fields" placeholder="result,files,syscalls_blocked">
             </div>
+            <label class="check"><input id="run-light" type="checkbox"> Modo leve (sem monitores pesados)</label>
             <label class="check"><input id="run-monitor" type="checkbox"> Observar syscalls e ficheiros usados</label>
             <label class="check"><input id="run-keep" type="checkbox"> Manter pasta temporária</label>
             <label class="check"><input id="run-warm-pool" type="checkbox"> Usar warm-pool quando o perfil for VM</label>
@@ -260,6 +279,48 @@ RRULE:FREQ=DAILY;COUNT=1</textarea>
             </div>
             <pre id="system-selftest-output" class="output" aria-live="polite"></pre>
             <pre id="system-benchmark-output" class="output" aria-live="polite"></pre>
+          </section>
+        </div>
+      </section>
+
+      <section id="tab-analysis" class="tab-panel" role="tabpanel" aria-labelledby="tab-analysis-button" hidden>
+        <div class="workspace two-columns">
+          <section class="panel">
+            <p class="eyebrow">COMPARAÇÃO</p><h2>Comparar duas execuções</h2>
+            <div class="form-grid">
+              <label for="compare-left">Execução base (run_id)</label>
+              <input id="compare-left" placeholder="run_id">
+              <label for="compare-right">Execução nova (run_id)</label>
+              <input id="compare-right" placeholder="run_id">
+            </div>
+            <p class="help">Só compara evidências já capturadas; não volta a executar nada.</p>
+            <button id="compare-run" type="button">Comparar</button>
+            <pre id="compare-output" class="output" aria-live="polite"></pre>
+          </section>
+          <section class="panel">
+            <p class="eyebrow">QUALITY GATE</p><h2>Verificar uma execução</h2>
+            <div class="form-grid">
+              <label for="verify-run-id">Execução (run_id)</label>
+              <input id="verify-run-id" placeholder="run_id">
+              <label for="verify-exit">Exit code exigido</label>
+              <input id="verify-exit" type="number" placeholder="0">
+              <label for="verify-risk">Risco máximo</label>
+              <select id="verify-risk">
+                <option value="">qualquer</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+              </select>
+              <label for="verify-duration">Duração máx. (ms)</label>
+              <input id="verify-duration" type="number" min="0" placeholder="sem limite">
+              <label for="verify-memory">Memória máx. (MB)</label>
+              <input id="verify-memory" type="number" min="0" placeholder="sem limite">
+            </div>
+            <label class="check"><input id="verify-forbid-network" type="checkbox"> Proibir tentativas de rede</label>
+            <label class="check"><input id="verify-forbid-files" type="checkbox"> Proibir alterações de ficheiros</label>
+            <label class="check"><input id="verify-forbid-syscalls" type="checkbox"> Proibir syscalls bloqueadas</label>
+            <button id="verify-run" type="button">Verificar</button>
+            <pre id="verify-output" class="output" aria-live="polite"></pre>
           </section>
         </div>
       </section>

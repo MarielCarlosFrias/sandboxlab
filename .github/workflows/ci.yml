@@ -1,4 +1,6 @@
-# CI do SandboxLab: testes, distribuição Python e binários PyInstaller.
+# CI do SandboxLab: distribuição Python e binários PyInstaller.
+# A suite de testes vive em advanced-platform.yml (matriz 3.11–3.14);
+# aqui ficam apenas o pacote (wheel/sdist) e os executáveis congelados.
 
 name: CI
 
@@ -8,50 +10,6 @@ on:
   pull_request:
 
 jobs:
-  linux:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.12"]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Instalar bwrap e strace
-        run: sudo apt-get update && sudo apt-get install -y bubblewrap strace
-      - name: Instalar o projeto com extras
-        run: python -m pip install -e ".[dev,gui,api,mcp]"
-      - name: Ruff e formatação
-        run: |
-          ruff check src tests
-          ruff format --check src tests
-      - name: Suite completa
-        run: pytest -q --tb=short -rA
-
-  windows:
-    runs-on: windows-latest
-    env:
-      QT_QPA_PLATFORM: offscreen
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.12"]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Instalar o projeto com extras
-        run: python -m pip install -e ".[dev,gui,api,mcp]"
-      - name: Ruff e formatação
-        run: |
-          ruff check src tests
-          ruff format --check src tests
-      - name: Suite sem needs_bwrap
-        run: pytest -m "not needs_bwrap" -q --tb=short -rA
-
   python-package:
     runs-on: ubuntu-latest
     steps:
@@ -63,44 +21,10 @@ jobs:
         run: python -m pip install build
       - name: Construir wheel e sdist
         run: python -m build
-      - name: Verificar fontes do guest e dependência Windows
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          import tarfile
-          import zipfile
-
-          wheel_path = next(Path("dist").glob("*.whl"))
-          sdist_path = next(Path("dist").glob("*.tar.gz"))
-          with zipfile.ZipFile(wheel_path) as wheel:
-              names = set(wheel.namelist())
-              for source in ("agent.c", "init.c"):
-                  assert f"sandboxlab/vm/{source}" in names, source
-              metadata_name = next(
-                  name for name in names if name.endswith(".dist-info/METADATA")
-              )
-              metadata = wheel.read(metadata_name).decode("utf-8")
-              requirement = next(
-                  line for line in metadata.splitlines()
-                  if line.startswith("Requires-Dist: pywin32")
-              )
-              assert "sys_platform" in requirement and "win32" in requirement
-          with tarfile.open(sdist_path, "r:gz") as sdist:
-              names = set(sdist.getnames())
-              for source in ("agent.c", "init.c"):
-                  assert any(
-                      name.endswith(f"/src/sandboxlab/vm/{source}")
-                      for name in names
-                  ), source
-          print(f"Conteúdo verificado: {wheel_path} e {sdist_path}")
-          PY
-      - name: Smoke da CLI instalada a partir da wheel
-        run: |
-          python -m venv .smoke-venv
-          .smoke-venv/bin/python -m pip install dist/*.whl
-          .smoke-venv/bin/sandboxlab --help
-          XDG_CONFIG_HOME="$RUNNER_TEMP/sandboxlab-config" XDG_DATA_HOME="$RUNNER_TEMP/sandboxlab-data" .smoke-venv/bin/sandboxlab probe --json > "$RUNNER_TEMP/sandboxlab-probe.json"
-          python -c 'import json, os; data = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "sandboxlab-probe.json"), encoding="utf-8")); assert "platform" in data and "isolation_level" in data; print("CLI wheel smoke: probe JSON válido")'
+      - name: Smoke da wheel instalada em venv limpo
+        env:
+          PYTHON: python
+        run: bash scripts/smoke_wheel.sh dist
 
   # O PyInstaller não cruza plataformas: cada executável é construído no seu OS.
   build-linux:

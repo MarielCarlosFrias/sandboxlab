@@ -94,18 +94,18 @@ negativos, documentação e evidência real no ambiente aplicável.
     existe; Linux rejeita PE/batch antes de executar, sem Wine/fallback.
     GUI adapta seletor e opções incompatíveis. Evidência: 719 testes passados
     e 6 skips; testes simulados Windows, sem validação Windows real neste host.
-14. **Polimento final — CONCLUÍDO:** `vm status` mostra kernel/perfil/vsock/9p
+13. **Polimento final — CONCLUÍDO:** `vm status` mostra kernel/perfil/vsock/9p
     do manifest; `vm install` faz refresh automático do probe; bundles
     suportados em Windows Sandbox (read-only) e WSL2 (cópia controlada com
     limite e sem symlinks); docs desatualizados corrigidos.
-15. **Supply chain e disco de entradas — CONCLUÍDO:** disco VFAT de entradas
+14. **Supply chain e disco de entradas — CONCLUÍDO:** disco VFAT de entradas
     em Python puro (`vm/fatdisk.py`, sem mtools/dosfstools, determinístico e
     fail-closed), montado read-only em `/inputs`; `vm install --url` com HTTPS,
     cap de tamanho, redirects só HTTPS e ativação só após minisign+SHA256SUMS
     com `--public-key` fixada (testado com servidor HTTP local). Evidência:
     750 testes passados e 6 skips, selftest real da microVM 12/12 OK,
     run bwrap real pós-alterações.
-13. **Prontidão de publicação — CONCLUÍDA:** metadados PyPI (classifiers,
+15. **Prontidão de publicação — CONCLUÍDA:** metadados PyPI (classifiers,
     keywords, SPDX MIT), LICENSE, --version, CHANGELOG consistente, índice de
     docs, CONTRIBUTING, RELEASE.md, issue templates e workflow de release por
     tag com PyPI OIDC. Evidência local: wheel+sdist built, twine check PASSED,

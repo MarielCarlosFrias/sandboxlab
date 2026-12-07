@@ -10,7 +10,7 @@ CSS = (ROOT / "src/sandboxlab/web/static/app.css").read_text(encoding="utf-8")
 
 
 def test_visual_tabs_and_forms_cover_all_capabilities():
-    for tab in ("run", "jobs", "policies", "schedule", "agents", "system"):
+    for tab in ("run", "jobs", "policies", "schedule", "agents", "system", "analysis"):
         assert f'data-tab="{tab}"' in HTML
         assert f'id="tab-{tab}"' in HTML
     for element in (
@@ -40,6 +40,9 @@ def test_javascript_uses_real_advanced_endpoints_and_safe_rendering():
         "/system/doctor",
         "/system/selftest",
         "/system/benchmark",
+        "/profiles",
+        "/runs/compare",
+        "/verify",
     ):
         assert endpoint in JS
     for forbidden in (

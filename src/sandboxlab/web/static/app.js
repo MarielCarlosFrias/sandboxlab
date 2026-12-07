@@ -126,7 +126,26 @@ function connect() {
   text("connection-state", "Ligado à API local");
   $("connection-state").classList.add("online");
   clearError();
+  refreshProfiles().catch(reportError);
   selectTab(state.currentTab);
+}
+
+async function refreshProfiles() {
+  const profiles = await api("/profiles");
+  const select = $("run-profile");
+  const current = select.value;
+  select.replaceChildren();
+  for (const profile of profiles) {
+    const option = document.createElement("option");
+    option.value = profile.name;
+    option.textContent = profile.description
+      ? profile.name + " — " + profile.description
+      : profile.name;
+    select.appendChild(option);
+  }
+  if (profiles.some((profile) => profile.name === current)) {
+    select.value = current;
+  }
 }
 
 function selectTab(name, focus = false) {
@@ -397,6 +416,8 @@ function bind(id, event, handler, options = {}) {
         "policy-form": "policy-output",
         "schedule-form": "schedule-output",
         "agent-form": "agent-output",
+        "compare-run": "compare-output",
+        "verify-run": "verify-output",
       }[id] || "run-output";
       show(output, { error: error.message });
       reportError(error);
@@ -455,13 +476,24 @@ function init() {
       share_display: $("run-display").checked,
       share_audio: $("run-audio").checked,
       allow_weak_isolation: $("run-weak").checked,
+      detail: $("run-detail").value,
+      light: $("run-light").checked,
     };
     const entrypoint = $("run-entrypoint").value.trim();
     if (entrypoint) body.entrypoint = entrypoint;
+    const interpreter = $("run-interpreter").value.trim();
+    if (interpreter) body.interpreter = interpreter;
+    const inputs = $("run-inputs").value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (inputs.length) body.input_files = inputs;
+    const writable = $("run-writable").value.split(";").map((part) => part.trim()).filter(Boolean);
+    if (writable.length) body.fs_writable_paths = writable;
+    const fields = $("run-fields").value.split(",").map((part) => part.trim()).filter(Boolean);
+    if (fields.length) body.fields = fields;
     for (const [id, key] of [
       ["run-timeout", "timeout_s"],
       ["run-memory", "memory_mb"],
       ["run-cpu", "cpu_percent"],
+      ["run-max-processes", "max_processes"],
     ]) {
       const value = optionalNumber(id);
       if (value !== null) body[key] = value;
@@ -589,6 +621,37 @@ function init() {
     await refreshAgents();
   });
   bind("agent-refresh", "click", refreshAgents);
+
+  bind("compare-run", "click", async () => {
+    const left = $("compare-left").value.trim();
+    const right = $("compare-right").value.trim();
+    const result = await api(
+      "/runs/compare?left=" + encodeURIComponent(left) +
+      "&right=" + encodeURIComponent(right),
+    );
+    show("compare-output", result);
+  });
+  bind("verify-run", "click", async () => {
+    const runId = $("verify-run-id").value.trim();
+    const numberOrNull = (id) => {
+      const value = $(id).value.trim();
+      return value === "" ? null : Number(value);
+    };
+    const body = {
+      require_exit: numberOrNull("verify-exit"),
+      max_risk: $("verify-risk").value || null,
+      forbid_network: $("verify-forbid-network").checked,
+      forbid_file_changes: $("verify-forbid-files").checked,
+      forbid_blocked_syscalls: $("verify-forbid-syscalls").checked,
+      max_duration_ms: numberOrNull("verify-duration"),
+      max_memory_mb: numberOrNull("verify-memory"),
+    };
+    const result = await api(
+      "/runs/" + encodeURIComponent(runId) + "/verify",
+      { method: "POST", json: body },
+    );
+    show("verify-output", result);
+  });
 
   bind("system-doctor-button", "click", refreshDoctor);
   bind("system-selftest", "click", async () => {

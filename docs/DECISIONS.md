@@ -54,7 +54,8 @@ restritivos (só a home autorizada, sem perfis de rede, 300 s / 2048 MB).
 ## D12 — API REST: token e autenticação (spec §14)
 Token gerado na primeira arranque, guardado com permissões 0600 em
 `<data_dir>/api_token`; aceito via `X-API-Token`, `Authorization: Bearer`
-ou `?token=` (só para WebSockets). O servidor escuta SEMPRE em 127.0.0.1.
+ou `?token=` (só para WebSockets — **revogado pela D48**: o token nunca
+vai na URL). O servidor escuta SEMPRE em 127.0.0.1.
 
 ## D13 — WS /runs/{id}/logs repete o log depois da execução
 O core é síncrono (MVP), pelo que o endpoint WebSocket envia o stdout/stderr
@@ -406,3 +407,9 @@ KVM/qemu/imagem faltam — salto sempre contabilizado (§8.4.3).
 `full` não corta nada, avisa que está completo e declara em
 `monitors_unavailable` quando as syscalls não foram observadas (perfil sem
 monitor_syscalls). `brief` continua a reduzir.
+
+## D48 — Token da API nunca na URL (WebSocket incluído)
+O WebSocket de logs aceitava `?token=`; URLs com segredos ficam em logs e
+histórico. Passa a aceitar apenas os mesmos headers do REST
+(`X-API-Token` ou `Authorization: Bearer`). A consola web não usa o
+WebSocket (polling incremental), por isso nada perde funcionalidade.

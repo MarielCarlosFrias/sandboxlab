@@ -59,7 +59,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "sandboxlab.profiles" = ["builtin/*.toml"]
-"sandboxlab.vm" = ["agent.c", "init.c"]
+"sandboxlab.vm" = ["agent.c", "init.c", "kernel-minimal.fragment", "patches/*.patch"]
 "sandboxlab.web" = ["static/*"]
 
 [tool.pytest.ini_options]

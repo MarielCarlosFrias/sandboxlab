@@ -19,7 +19,11 @@ Nota para agentes: dentro de sandboxes de agente o bwrap pode estar bloqueado
 (nesta sessão esteve) — os testes `needs_bwrap` saltam-se sozinhos; a suite
 completa é corrida pelo utilizador no terminal dele.
 
-Data original: 2026-10-21 · última atualização factual: 2026-11-19.
+Data original: 2026-10-21 · última atualização factual: 2026-12-07
+(paridade CLI/API/web/MCP, packaging do kernel mínimo e workflows
+unificados; as contagens de testes nas secções seguintes são históricas
+de cada sessão — a suite atual tem de ser corrida de novo para citar
+números novos).
 Especificação: «SandboxLab — Especificação técnica para implementação por IA»
 v1.0 (com §§8.3–8.4). Este documento é o ponto de partida: lê-o ANTES de
 escrever código. Contagens antigas são historial; a atualização final regista

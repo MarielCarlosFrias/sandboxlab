@@ -35,6 +35,35 @@ def test_cli_preserves_profile_omission_and_explicit_strict(monkeypatch):
     assert seen == [None, "strict"]
 
 
+def test_cli_cpu_and_max_processes_reach_request(monkeypatch):
+    from sandboxlab.core import engine
+
+    seen = []
+
+    def fake_run(request, settings_overrides=None):
+        seen.append((request.cpu_percent, request.max_processes))
+        return Report(
+            run_id="cli-cpu",
+            started_at=datetime.now(UTC).isoformat(),
+            request=ReportRequest(
+                binary=str(request.binary), args=[], profile="strict"
+            ),
+            isolation=ReportIsolation(level=1, backend="fake"),
+        )
+
+    monkeypatch.setattr(engine, "run", fake_run)
+    runner = CliRunner()
+    result = runner.invoke(
+        app,
+        ["run", "/bin/true", "--cpu", "75", "--max-processes", "33", "--json"],
+    )
+    assert result.exit_code == 0, result.output
+    assert seen == [(75, 33)]
+    invalid = runner.invoke(app, ["run", "/bin/true", "--cpu", "0", "--json"])
+    assert invalid.exit_code == 2
+    assert seen == [(75, 33)]  # o pedido inválido nunca chegou ao engine
+
+
 def test_cli_version_flag():
     from sandboxlab import __version__
 

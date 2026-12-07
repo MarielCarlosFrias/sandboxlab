@@ -73,6 +73,48 @@ def test_jobs_list_and_extended_submission(tmp_path):
     client.close()
 
 
+def test_profiles_endpoint_lists_builtins(tmp_path):
+    client = _client(tmp_path)
+    headers = _headers(tmp_path)
+    response = client.get("/profiles", headers=headers)
+    assert response.status_code == 200
+    names = [profile["name"] for profile in response.json()]
+    assert "strict" in names and "windows-sandbox" in names
+    client.close()
+
+
+def test_jobs_accept_full_run_options(tmp_path):
+    client = _client(tmp_path)
+    headers = _headers(tmp_path)
+    response = client.post(
+        "/jobs",
+        headers=headers,
+        json={
+            "binary": "/fake",
+            "profile": "strict",
+            "max_processes": 64,
+            "detail": "full",
+            "fields": ["result"],
+            "interpreter": "/usr/bin/python3",
+            "fs_writable_paths": ["/tmp/work"],
+            "light": True,
+        },
+    )
+    assert response.status_code == 202
+    detail = client.get("/jobs/" + response.json()["id"], headers=headers).json()
+    assert detail["request"]["max_processes"] == 64
+    assert detail["request"]["detail"] == "full"
+    assert detail["request"]["fields"] == ["result"]
+    assert detail["request"]["interpreter"] == "/usr/bin/python3"
+    assert detail["request"]["fs_writable_paths"] == ["/tmp/work"]
+    assert detail["request"]["light"] is True
+    bad = client.post(
+        "/jobs", headers=headers, json={"binary": "/fake", "detail": "tudo"}
+    )
+    assert bad.status_code == 422
+    client.close()
+
+
 def test_selftest_accepts_callable_or_list_lines(tmp_path, monkeypatch):
     client = _client(tmp_path)
     headers = _headers(tmp_path)

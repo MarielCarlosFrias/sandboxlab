@@ -1,0 +1,12 @@
+# Ficheiros de dados necessários em tempo de execução e reconstrução.
+# (A wheel os recebe via [tool.setuptools.package-data]; o sdist precisa
+# desta lista explícita, sobretudo para subdiretórios como vm/patches.)
+include LICENSE
+include README.md
+include CHANGELOG.md
+recursive-include src/sandboxlab/vm *.c *.fragment
+recursive-include src/sandboxlab/vm/patches *.patch
+recursive-include src/sandboxlab/profiles/builtin *.toml
+recursive-include src/sandboxlab/web/static *.html *.js *.css
+global-exclude *.pyc
+global-exclude __pycache__

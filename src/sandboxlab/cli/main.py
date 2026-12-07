@@ -87,6 +87,14 @@ def run(
     memory: int | None = typer.Option(
         None, "--memory", "-m", help="Limite de memória em MB."
     ),
+    cpu: int | None = typer.Option(
+        None, "--cpu", help="Percentagem de CPU (1–100). Por omissão, adaptativa."
+    ),
+    max_processes: int | None = typer.Option(
+        None,
+        "--max-processes",
+        help="Número máximo de processos. Por omissão, o valor do perfil.",
+    ),
     network: str | None = typer.Option(
         None,
         "--network",
@@ -166,12 +174,18 @@ def run(
         )
     if detail not in ("brief", "normal", "full"):
         _fail(InvalidRequestError("detail tem de ser brief, normal ou full."))
+    if cpu is not None and not 1 <= cpu <= 100:
+        _fail(InvalidRequestError("CPU tem de estar entre 1 e 100 (%)."))
+    if max_processes is not None and max_processes < 1:
+        _fail(InvalidRequestError("Máx. processos tem de ser >= 1."))
 
     req_kwargs = {
         "binary": binary,
         "args": args or [],
         "profile": profile,
         "memory_mb": memory,
+        "cpu_percent": cpu,
+        "max_processes": max_processes,
         "network": net,
         "keep": keep,
         "detail": detail,

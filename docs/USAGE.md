@@ -204,6 +204,14 @@ sandboxlab mcp
 sandboxlab gui
 ```
 
+A ferramenta MCP `sandbox_run` expõe só um subconjunto deliberadamente
+restrito do `RunRequest` (programa, argumentos, perfil, timeout, memória,
+ficheiros de entrada e `entrypoint`, com tetos do servidor que prevalecem).
+Rede, CPU, `max_processes`, warm-pool, partilha de ecrã/áudio e
+`fs_writable_paths` ficam de fora por design: um agente não pode pedir ao
+servidor MCP mais do que a configuração local autorizou. Para essas
+opções usa a CLI, a API ou a GUI.
+
 A GUI desktop requer PySide6 e uma sessão gráfica. O binário CLI não inclui
 PySide6. A janela inclui opções avançadas equivalentes à CLI, tema claro/escuro,
 F5 para atualizar o probe, Ctrl+D para alternar o tema, histórico em thread
