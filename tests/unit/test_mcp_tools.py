@@ -139,6 +139,25 @@ def test_timeout_capped_by_server(cfg, fake_engine, monkeypatch):
     assert any("timeout_s" in n for n in result["mcp_notes"])
 
 
+def test_monitor_and_detail_reach_request(cfg, fake_engine, monkeypatch):
+    captured = {}
+
+    def fake_run(req, **kwargs):
+        captured["req"] = req
+        return _report_from(req)
+
+    from sandboxlab.core import engine
+
+    monkeypatch.setattr(engine, "run", fake_run)
+    prog = cfg / "prog.py"
+    prog.write_text("print('x')")
+    tools.tool_sandbox_run(str(prog), monitor_syscalls=True, detail="full")
+    assert captured["req"].monitor_syscalls is True
+    assert captured["req"].detail == "full"
+    refused = tools.tool_sandbox_run(str(prog), detail="tudo")
+    assert refused["exit_code"] == 2
+
+
 def _report_from(req):
     from datetime import datetime
 

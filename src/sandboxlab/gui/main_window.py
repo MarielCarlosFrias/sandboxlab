@@ -104,6 +104,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle("SandboxLab")
         self.resize(920, 640)
+        self.setAcceptDrops(True)  # arrastar um programa para a janela
         self.light_mode = os.environ.get("SANDBOXLAB_LIGHT") == "1"
 
         self._run_thread: QThread | None = None
@@ -304,7 +305,14 @@ class MainWindow(QMainWindow):
         self.cancel_button = QPushButton("Cancelar")
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self._cancel_run)
+        self.analyze_button = QPushButton("Analisar (1 clique)")
+        self.analyze_button.setToolTip(
+            "Análise estática primeiro (sem executar) e, se o formato "
+            "correr nesta máquina, execução isolada com observação ligada."
+        )
+        self.analyze_button.clicked.connect(self._analyze_and_run)
         buttons.addWidget(self.run_button)
+        buttons.addWidget(self.analyze_button)
         buttons.addWidget(self.cancel_button)
         buttons.addStretch(1)
         form.addRow("", buttons)
@@ -321,6 +329,7 @@ class MainWindow(QMainWindow):
         path = QFileDialog.getExistingDirectory(self, "Escolher a pasta do programa")
         if path:
             self.binary_edit.setText(path)
+            self._hint_for_path(path)
             self.entrypoint_edit.setFocus()
 
     def _add_input(self) -> None:
@@ -389,11 +398,180 @@ class MainWindow(QMainWindow):
                     )
                 else:
                     self.binary_edit.setText(str(resolved))
+                    self._hint_for_path(str(resolved))
                     self.statusBar().showMessage(
                         f"Symlink resolvido para o ficheiro real: {resolved}", 6000
                     )
                     return
             self.binary_edit.setText(path)
+            self._hint_for_path(path)
+
+    # --- análise estática / arrastar-e-largar ---------------------------
+    @staticmethod
+    def _paths_from_mime(mime) -> list[str]:
+        paths: list[str] = []
+        for url in mime.urls():
+            if url.isLocalFile():
+                paths.append(url.toLocalFile())
+        return paths
+
+    def dragEnterEvent(self, event) -> None:
+        if self._paths_from_mime(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event) -> None:
+        paths = self._paths_from_mime(event.mimeData())
+        if not paths:
+            event.ignore()
+            return
+        self.binary_edit.setText(paths[0])
+        self._hint_for_path(paths[0])
+        event.acceptProposedAction()
+
+    def _hint_for_path(self, path: str) -> None:
+        """Orientação imediata conforme o tipo de ficheiro escolhido."""
+        from pathlib import Path
+
+        target = Path(path)
+        if target.is_dir():
+            self.run_status.setText(
+                "Pasta (bundle): indica o ponto de entrada dentro da pasta."
+            )
+            return
+        if not target.is_file():
+            return
+        from ..core.static_analysis import detect_kind
+
+        kind = detect_kind(target)
+        if kind in ("pe", "batch"):
+            self.run_status.setText(
+                "Ficheiro Windows (.exe/.bat): usa «Analisar (1 clique)» "
+                "para análise estática sem executar. Em Linux o SandboxLab "
+                "não executa este formato; num host Windows usa o perfil "
+                "'windows-sandbox'."
+            )
+        elif kind == "powershell":
+            self.run_status.setText(
+                "Script PowerShell: usa «Analisar (1 clique)» — a análise "
+                "estática mostra os padrões antes de qualquer execução."
+            )
+
+    def _static_for_current_binary(self) -> dict | None:
+        from pathlib import Path
+
+        target = Path(self.binary_edit.text().strip())
+        if target.is_dir():
+            entry = self.entrypoint_edit.text().strip()
+            if not entry:
+                return None
+            target = target / entry
+        if not target.is_file():
+            return None
+        from ..core.static_analysis import analyze_file
+
+        try:
+            return analyze_file(target)
+        except OSError:
+            return None
+
+    @staticmethod
+    def _format_static(data: dict) -> str:
+        lines = [
+            f"Tipo: {data.get('kind', '?')}",
+            f"Tamanho: {data.get('size_bytes', '?')} bytes",
+            f"SHA-256: {data.get('sha256', '')}",
+        ]
+        if data.get("truncated"):
+            lines.append("(leitura truncada aos primeiros 32 MB para a análise)")
+        if data.get("machine") or data.get("sections"):
+            if data.get("is_dll"):
+                lines.append("É uma DLL (não um executável autónomo).")
+            lines.append("Secções:")
+            for sect in data.get("sections", [])[:20]:
+                lines.append(
+                    f"  • {sect.get('name', '?')}: {sect.get('raw_size', 0)} bytes, "
+                    f"entropia {sect.get('entropy', '?')}"
+                )
+            if data.get("export_count"):
+                lines.append(f"Funções exportadas: {data['export_count']}")
+            if data.get("imported_dlls"):
+                lines.append(
+                    "DLLs importadas: " + ", ".join(data["imported_dlls"][:20])
+                )
+        if data.get("suspicious_imports"):
+            lines.append("Imports sensíveis:")
+            for entry in data["suspicious_imports"][:20]:
+                lines.append(
+                    f"  • {entry['function']} ({entry['dll']}) [{entry['category']}]"
+                )
+        if data.get("indicators"):
+            lines.append("Indicadores:")
+            for indicator in data["indicators"][:30]:
+                where = f"linha {indicator['line']}" if indicator.get("line") else "—"
+                lines.append(
+                    f"  • [{indicator['category']}] {indicator['label']} ({where})"
+                )
+        if data.get("urls"):
+            lines.append("URLs embutidas: " + ", ".join(data["urls"][:10]))
+        if data.get("ips"):
+            lines.append("IPs embutidos: " + ", ".join(data["ips"][:10]))
+        if data.get("interesting_strings"):
+            lines.append("Strings de interesse (amostra):")
+            lines += [f"  • {s}" for s in data["interesting_strings"][:20]]
+        lines.append("")
+        lines.append(
+            "Isto é evidência estática, não um veredicto: a ausência de "
+            "indicadores não prova que o programa é seguro."
+        )
+        return "\n".join(lines)
+
+    def _show_static_analysis(self, data: dict | None) -> None:
+        if data is None:
+            return
+        self.static_text.setPlainText(self._format_static(data))
+        tabs = self.centralWidget()
+        if isinstance(tabs, QTabWidget):
+            tabs.setCurrentIndex(1)
+        if hasattr(self, "diagnostic_tabs") and hasattr(self, "_static_page"):
+            self.result_tabs.setCurrentWidget(self._diagnostic_page)
+            self.diagnostic_tabs.setCurrentWidget(self._static_page)
+
+    def _analyze_and_run(self) -> None:
+        """1 clique: estática primeiro; executa só se o formato correr aqui."""
+        import sys
+
+        binary = self.binary_edit.text().strip()
+        if not binary:
+            self.run_status.setText("Escolhe um programa primeiro.")
+            return
+        data = self._static_for_current_binary()
+        if data is not None:
+            self._show_static_analysis(data)
+        kind = (data or {}).get("kind", "")
+        on_linux = sys.platform.startswith("linux")
+        if kind in ("pe", "batch") and on_linux:
+            self.run_status.setText(
+                "Analisado sem executar: é um programa Windows e este host "
+                "é Linux (sem Wine, por design). Vê Diagnóstico → Estática."
+            )
+            self.statusBar().showMessage(
+                "Análise estática concluída; execução recusada neste formato/host.",
+                8000,
+            )
+            return
+        if (
+            kind in ("pe", "batch")
+            and not self.profile_combo.findText("windows-sandbox") < 0
+        ):
+            self.profile_combo.setCurrentText("windows-sandbox")
+        previous_monitor = self.monitor_check.isChecked()
+        self.monitor_check.setChecked(True)  # analisar = observar tudo
+        try:
+            self._start_run()
+        finally:
+            self.monitor_check.setChecked(previous_monitor)
 
     def _on_profile_changed(self, name: str) -> None:
         unsupported = name == "windows-sandbox"
@@ -680,6 +858,11 @@ class MainWindow(QMainWindow):
         self.context_label.setText(message + hint)
         self.resources_label.setText("Não foi produzido um relatório completo.")
         self._show_result_output()
+        # Mesmo quando a execução é recusada (ex.: .exe em Linux), a
+        # análise estática continua a ser mostrada — é evidência útil.
+        static_data = self._static_for_current_binary()
+        if static_data:
+            self._show_static_analysis(static_data)
 
     def _stop_timer(self) -> None:
         timer = getattr(self, "_timer", None)
@@ -799,6 +982,10 @@ class MainWindow(QMainWindow):
         self.context_label.setTextFormat(Qt.PlainText)
         self.context_label.setWordWrap(True)
         layout.addWidget(self.context_label)
+        self.explanation_label = QLabel("")
+        self.explanation_label.setTextFormat(Qt.PlainText)
+        self.explanation_label.setWordWrap(True)
+        layout.addWidget(self.explanation_label)
 
         self.result_tabs = QTabWidget()
         layout.addWidget(self.result_tabs, stretch=1)
@@ -849,6 +1036,7 @@ class MainWindow(QMainWindow):
         self.result_tabs.addTab(output_page, "Saída ao vivo")
 
         diagnostic_page = QWidget()
+        self._diagnostic_page = diagnostic_page
         diagnostic_layout = QVBoxLayout(diagnostic_page)
         self.resources_label = QLabel("Os recursos aparecem no fim da execução.")
         self.resources_label.setWordWrap(True)
@@ -920,6 +1108,21 @@ class MainWindow(QMainWindow):
         copy_replay.clicked.connect(self._copy_replay)
         replay_layout.addWidget(copy_replay)
         self.diagnostic_tabs.addTab(replay_page, "Replay")
+
+        static_page = QWidget()
+        self._static_page = static_page
+        static_layout = QVBoxLayout(static_page)
+        static_layout.addWidget(
+            QLabel("Análise estática (o ficheiro não foi executado para isto):")
+        )
+        self.static_text = QPlainTextEdit()
+        self.static_text.setReadOnly(True)
+        self.static_text.setFont(mono)
+        self.static_text.setPlaceholderText(
+            "(sem análise estática — usa «Analisar (1 clique)» na aba Executar)"
+        )
+        static_layout.addWidget(self.static_text, stretch=1)
+        self.diagnostic_tabs.addTab(static_page, "Estática")
 
         comparison_page = QWidget()
         self.comparison_page = comparison_page
@@ -1103,6 +1306,24 @@ class MainWindow(QMainWindow):
         if r.error:
             context.append(f"erro: {r.error}")
         self.context_label.setText(" · ".join(context))
+
+        explanation = list(getattr(r, "explanation", []) or [])
+        if not explanation:
+            from ..core.static_analysis import explain_report
+
+            explanation = explain_report(r)
+        self.explanation_label.setText(
+            "Em linguagem simples:\n" + "\n".join(f"• {line}" for line in explanation)
+            if explanation
+            else ""
+        )
+        static_data = getattr(r, "static", None)
+        if static_data:
+            self.static_text.setPlainText(self._format_static(static_data))
+        else:
+            self.static_text.setPlainText(
+                "(este relatório não inclui bloco static — execuções novas incluem-no)"
+            )
 
         self.files_tree.clear()
         groups = (

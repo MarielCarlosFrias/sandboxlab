@@ -110,6 +110,8 @@ def test_tools_delegate_to_the_tools_module(fake_sdk, monkeypatch):
         "input_files": ["dados.txt"],
         "entrypoint": "main",
         "wait": False,
+        "monitor_syscalls": False,
+        "detail": "normal",
     }
     assert calls[1] == ("tool_sandbox_settings", ("get", {"keep_runs": 5}), {})
 

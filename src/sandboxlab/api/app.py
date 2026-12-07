@@ -111,6 +111,12 @@ class VerifyReportRequest(BaseModel):
     max_memory_mb: float | None = Field(default=None, ge=0)
 
 
+class SystemAnalyzeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+
+
 class ApprovalCreateRequest(PolicyEvaluationRequest):
     ttl_s: float | None = Field(default=None, gt=0, le=3600)
 
@@ -496,6 +502,19 @@ def create_app(
                 samples=body.samples, warmup=body.warmup, capabilities=caps
             )
         return results
+
+    @app.post("/system/analyze", dependencies=[Depends(auth)])
+    def system_analyze(body: SystemAnalyzeRequest) -> dict:
+        """Análise estática de um ficheiro do host — nunca o executa."""
+        from ..core.static_analysis import analyze_file
+
+        target = Path(body.path).expanduser()
+        if not target.is_file():
+            raise HTTPException(404, "Ficheiro não encontrado para análise estática.")
+        try:
+            return analyze_file(target)
+        except OSError as exc:
+            raise HTTPException(400, f"Não consegui ler o ficheiro: {exc}") from exc
 
     @app.post("/schedule", status_code=201, dependencies=[Depends(auth)])
     def create_schedule(body: ScheduleCreateRequest) -> dict:

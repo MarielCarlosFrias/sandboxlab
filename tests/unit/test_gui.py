@@ -234,7 +234,7 @@ def test_result_tab_separates_live_output_and_diagnostics(window):
     ]
     assert [
         window.diagnostic_tabs.tabText(i) for i in range(window.diagnostic_tabs.count())
-    ] == ["Ficheiros", "Syscalls", "Rede", "Replay", "Comparação"]
+    ] == ["Ficheiros", "Syscalls", "Rede", "Replay", "Estática", "Comparação"]
 
 
 def test_comparison_result_opens_diagnostic_page(window):
@@ -480,6 +480,46 @@ def test_history_tab_lists_saved_runs(window, tmp_path, monkeypatch):
 def test_light_mode_uses_brief_detail(window):
     window.light_check.setChecked(True)
     assert window.light_mode is True
+
+
+def test_show_report_shows_explanation_and_static(window):
+    rep = _report()
+    rep.static = {
+        "kind": "python",
+        "size_bytes": 42,
+        "sha256": "c" * 64,
+        "indicators": [],
+        "urls": [],
+        "ips": [],
+    }
+    rep.explanation = ["Criou 1 ficheiro no sandbox."]
+    window._show_report(rep)
+    assert "Criou 1 ficheiro" in window.explanation_label.text()
+    assert "python" in window.static_text.toPlainText()
+    assert "c" * 64 in window.static_text.toPlainText()
+
+
+def test_analyze_windows_file_on_linux_does_not_run(window, tmp_path, monkeypatch):
+    exe = tmp_path / "prog.exe"
+    exe.write_bytes(b"MZ" + b"\x00" * 128)
+    window.binary_edit.setText(str(exe))
+    window.monitor_check.setChecked(False)
+    window._analyze_and_run()
+    # Não executou: o botão continua ativo e o monitor não foi mexido.
+    assert window.run_button.isEnabled()
+    assert window.monitor_check.isChecked() is False
+    assert "Analisado sem executar" in window.run_status.text()
+    assert "pe" in window.static_text.toPlainText().lower()
+
+
+def test_drag_paths_only_local_files(window):
+    from PySide6.QtCore import QMimeData, QUrl
+
+    mime = QMimeData()
+    mime.setUrls(
+        [QUrl.fromLocalFile("/tmp/prog.exe"), QUrl("https://exemplo.invalid/x")]
+    )
+    assert window._paths_from_mime(mime) == ["/tmp/prog.exe"]
 
 
 def test_result_tab_shows_replay_network_and_trace(window):

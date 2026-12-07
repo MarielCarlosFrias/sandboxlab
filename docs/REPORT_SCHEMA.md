@@ -84,6 +84,19 @@ numa mesma versão maior; adições retrocompatíveis são permitidas.
 | `syscalls_trace` | lista de objetos | Inventário integral agregado por `(name, errno)`; não substitui nem altera `syscalls_blocked`/`syscalls_executed` |
 | `syscalls_trace_truncated` | booleano | `true` quando o limite de 512 grupos omitiu registos ou um valor representativo excedeu 1024 caracteres |
 
+### Análise estática e explicação (`static`, `explanation`)
+
+`static` é evidência recolhida **sem executar** o ficheiro: tipo
+(PE/ELF/scripts), SHA-256, secções e entropia (PE), DLLs e imports
+sensíveis, indicadores por padrões em scripts (persistência, execução
+remota, evasão, roubo de credenciais, destrutivo, privilégio) e URLs/IPs
+embutidos. `explanation` traduz a evidência da execução em frases simples
+em português (ficheiros criados, destinos de rede, syscalls contidas,
+tempo limite). Nenhum dos dois é um veredicto de segurança: ausência de
+indicadores não prova que o programa é seguro. O mesmo bloco está
+disponível sem executar nada via `sandboxlab analyze <ficheiro> --json`,
+`POST /system/analyze` e o botão «Analisar (1 clique)» da GUI.
+
 ### Trace integral agregado
 
 Cada registo de `syscalls_trace` contém `name`, `args`, `result`, `errno`,

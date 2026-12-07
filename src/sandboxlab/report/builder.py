@@ -293,5 +293,15 @@ def finish_report(
                 "syscalls_trace neste backend"
             )
 
+    # Static evidence + plain-language summary (never fails the run).
+    from ..core.static_analysis import enrich_report
+
+    target = Path(req.binary)
+    if target.is_dir() and req.entrypoint:
+        entry = target / req.entrypoint
+        if entry.is_file():
+            target = entry
+    enrich_report(report, target)
+
     save_report(report)
     return report

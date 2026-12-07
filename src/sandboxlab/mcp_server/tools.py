@@ -239,6 +239,8 @@ def tool_sandbox_run(
     input_files: list[str] | None = None,
     entrypoint: str | None = None,
     wait: bool = True,
+    monitor_syscalls: bool = False,
+    detail: str = "normal",
 ) -> dict:
     """Run a program in the sandbox and return the JSON report.
 
@@ -283,11 +285,19 @@ def tool_sandbox_run(
     except SandboxLabError as exc:
         return {"error": exc.message, "exit_code": exc.exit_code}
 
+    if detail not in ("brief", "normal", "full"):
+        return {
+            "error": "detail tem de ser brief, normal ou full.",
+            "exit_code": 2,
+        }
     req: dict = {
         "binary": binary_path,
         "args": list(args or []),
         "profile": profile,
-        "detail": "normal",
+        "detail": detail,
+        # Sem isto o relatório do agente não traz files_accessed nem
+        # syscalls — a observação é opt-in mas exposta à ferramenta.
+        "monitor_syscalls": bool(monitor_syscalls),
     }
     if entrypoint:
         req["entrypoint"] = str(entrypoint)

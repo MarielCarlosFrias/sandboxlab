@@ -34,6 +34,8 @@ def create_server():
         input_files: list[str] | None = None,
         entrypoint: str | None = None,
         wait: bool = True,
+        monitor_syscalls: bool = False,
+        detail: str = "normal",
     ) -> dict:
         """Executa um programa no sandbox e devolve o relatório JSON completo.
 
@@ -53,6 +55,8 @@ def create_server():
             input_files=input_files,
             entrypoint=entrypoint,
             wait=wait,
+            monitor_syscalls=monitor_syscalls,
+            detail=detail,
         )
 
     @mcp.tool()

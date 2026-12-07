@@ -292,4 +292,22 @@ def run(
     except Exception as exc:  # defensive: internal error must not crash clients
         raise InternalError(f"Erro interno durante a execução: {exc}") from exc
 
+    # Backends that do not go through report.builder still get the static
+    # block + explanation on the returned report (and re-persisted).
+    if report.static is None or not report.explanation:
+        from .static_analysis import enrich_report
+
+        target = Path(req.binary)
+        if target.is_dir() and req.entrypoint:
+            entry = target / req.entrypoint
+            if entry.is_file():
+                target = entry
+        enrich_report(report, target)
+        try:
+            from ..report.store import save_report
+
+            save_report(report)
+        except OSError:
+            pass  # returned report still carries the enrichment
+
     return report

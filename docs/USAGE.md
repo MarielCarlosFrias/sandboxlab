@@ -210,7 +210,17 @@ ficheiros de entrada e `entrypoint`, com tetos do servidor que prevalecem).
 Rede, CPU, `max_processes`, warm-pool, partilha de ecrã/áudio e
 `fs_writable_paths` ficam de fora por design: um agente não pode pedir ao
 servidor MCP mais do que a configuração local autorizou. Para essas
-opções usa a CLI, a API ou a GUI.
+opções usa a CLI, a API ou a GUI. A ferramenta aceita ainda
+`monitor_syscalls=true` e `detail` (`brief`/`normal`/`full`) para o
+relatório vir com a observação completa.
+
+Para um `.exe` ou `.bat` num host Linux (formato não executável aqui),
+`sandboxlab analyze <ficheiro> --json` e `POST /system/analyze` devolvem
+análise estática sem executar: tipo, secções/imports (PE), padrões de
+persistência/execução remota/evasão em scripts e URLs embutidas. Na GUI,
+«Analisar (1 clique)» faz o mesmo e, se o formato correr nesta máquina,
+executa a seguir com a observação ligada. O relatório de qualquer
+execução inclui os blocos `static` e `explanation` (linguagem simples).
 
 A GUI desktop requer PySide6 e uma sessão gráfica. O binário CLI não inclui
 PySide6. A janela inclui opções avançadas equivalentes à CLI, tema claro/escuro,

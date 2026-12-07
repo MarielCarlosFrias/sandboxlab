@@ -303,3 +303,7 @@ class Report(BaseModel):
     replay: ReportReplay | None = None  # how to repeat this run (D42)
     sandboxlab_exit_code: int = 0
     error: str | None = None
+    # Static (pre-execution) evidence about the program file itself and a
+    # plain-language summary derived from captured evidence. Both additive.
+    static: dict | None = None
+    explanation: list[str] = Field(default_factory=list)

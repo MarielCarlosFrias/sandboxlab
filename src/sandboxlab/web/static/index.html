@@ -322,6 +322,16 @@ RRULE:FREQ=DAILY;COUNT=1</textarea>
             <button id="verify-run" type="button">Verificar</button>
             <pre id="verify-output" class="output" aria-live="polite"></pre>
           </section>
+          <section class="panel">
+            <p class="eyebrow">SEM EXECUTAR</p><h2>Análise estática de um ficheiro</h2>
+            <div class="form-grid">
+              <label for="static-path">Caminho no host</label>
+              <input id="static-path" placeholder="/home/user transferencias/programa.exe">
+            </div>
+            <p class="help">Lê o ficheiro sem o executar: tipo (PE/scripts), imports sensíveis, padrões de risco e URLs embutidas. Funciona também para `.exe`/`.bat` num host Linux.</p>
+            <button id="analyze-static" type="button">Analisar sem executar</button>
+            <pre id="static-output" class="output" aria-live="polite"></pre>
+          </section>
         </div>
       </section>
     </div>

@@ -109,3 +109,43 @@ def runs_verify(
             typer.echo(f"  ⚠ {warning}")
     if not result["ok"]:
         raise typer.Exit(code=1)
+
+
+def analyze_file(
+    path: str = typer.Argument(..., help="Ficheiro a analisar sem executar."),
+    json_output: bool = typer.Option(False, "--json", help="Saída apenas em JSON."),
+) -> None:
+    """Análise estática de um ficheiro (PE, scripts, ELF) — nunca executa."""
+    from ..core.static_analysis import analyze_file as static_analyze
+
+    try:
+        result = static_analyze(path)
+    except OSError as exc:
+        typer.secho(
+            f"Erro: não consegui ler '{path}': {exc}", fg=typer.colors.RED, err=True
+        )
+        raise typer.Exit(code=2) from exc
+    if json_output:
+        _json(result)
+        return
+    typer.echo(f"Ficheiro: {path}")
+    typer.echo(f"Tipo: {result['kind']} — {result['size_bytes']} bytes")
+    typer.echo(f"SHA-256: {result['sha256']}")
+    if result.get("suspicious_imports"):
+        typer.echo(f"Imports sensíveis: {len(result['suspicious_imports'])}")
+        for entry in result["suspicious_imports"][:10]:
+            typer.echo(
+                f"  • {entry['function']} ({entry['dll']}) [{entry['category']}]"
+            )
+    if result["indicators"]:
+        typer.echo("Indicadores:")
+        for indicator in result["indicators"][:20]:
+            where = f"linha {indicator['line']}" if indicator.get("line") else "—"
+            typer.echo(f"  • [{indicator['category']}] {indicator['label']} ({where})")
+    else:
+        typer.echo(
+            "Sem indicadores estáticos óbvios (isto não é um veredicto de segurança)."
+        )
+    if result["urls"]:
+        typer.echo("URLs embutidas: " + ", ".join(result["urls"][:5]))
+    typer.echo("Nota: o ficheiro NÃO foi executado.")

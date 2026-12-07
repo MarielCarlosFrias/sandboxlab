@@ -418,6 +418,7 @@ function bind(id, event, handler, options = {}) {
         "agent-form": "agent-output",
         "compare-run": "compare-output",
         "verify-run": "verify-output",
+        "analyze-static": "static-output",
       }[id] || "run-output";
       show(output, { error: error.message });
       reportError(error);
@@ -651,6 +652,12 @@ function init() {
       { method: "POST", json: body },
     );
     show("verify-output", result);
+  });
+
+  bind("analyze-static", "click", async () => {
+    const path = $("static-path").value.trim();
+    const result = await api("/system/analyze", { method: "POST", json: { path } });
+    show("static-output", result);
   });
 
   bind("system-doctor-button", "click", refreshDoctor);

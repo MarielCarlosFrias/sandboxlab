@@ -51,6 +51,7 @@ def _fail(exc) -> None:
 
 
 from .agents import agents_app as _agents_app
+from .analysis import analyze_file as _analyze_file
 from .analysis import runs_compare as _runs_compare
 from .analysis import runs_verify as _runs_verify
 from .jobs import jobs_app as _jobs_app
@@ -67,6 +68,7 @@ app.add_typer(_policy_app, name="policy")
 app.add_typer(_schedule_app, name="schedule")
 runs_app.command("compare")(_runs_compare)
 runs_app.command("verify")(_runs_verify)
+app.command("analyze")(_analyze_file)
 
 
 @app.command()
