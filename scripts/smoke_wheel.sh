@@ -70,23 +70,29 @@ print(f"probe --json: platform={data['platform']} nível={data['isolation_level'
 PY
 
 # Dados empacotados que a CLI/GUI precisam em tempo de execução.
-"$VENV/bin/python" - <<'PY'
-import importlib.resources
+# Verificados no ZIP da wheel (não via importlib.resources): importar
+# sandboxlab.web exigiria o extra [api], e o smoke tem de provar a
+# instalação CORE exatamente como um utilizador a faria.
+"$VENV/bin/python" - "${WHEELS[0]}" <<'PY'
+import sys
+import zipfile
 
-checks = [
-    ("sandboxlab.profiles", "builtin/strict.toml"),
-    ("sandboxlab.profiles", "builtin/windows-sandbox.toml"),
-    ("sandboxlab.web", "static/index.html"),
-    ("sandboxlab.vm", "agent.c"),
-    ("sandboxlab.vm", "init.c"),
-    ("sandboxlab.vm", "kernel-minimal.fragment"),
-    ("sandboxlab.vm", "patches/0001-tsc-early-khz-skip-calibration.patch"),
-]
-for package, relative in checks:
-    resource = importlib.resources.files(package).joinpath(relative)
-    if not resource.is_file():
-        raise SystemExit(f"dado em falta na wheel: {package}/{relative}")
-    print(f"dado presente: {package}/{relative}")
+checks = (
+    "sandboxlab/profiles/builtin/strict.toml",
+    "sandboxlab/profiles/builtin/windows-sandbox.toml",
+    "sandboxlab/web/static/index.html",
+    "sandboxlab/web/static/app.js",
+    "sandboxlab/vm/agent.c",
+    "sandboxlab/vm/init.c",
+    "sandboxlab/vm/kernel-minimal.fragment",
+    "sandboxlab/vm/patches/0001-tsc-early-khz-skip-calibration.patch",
+)
+with zipfile.ZipFile(sys.argv[1]) as wheel:
+    names = set(wheel.namelist())
+for entry in checks:
+    if entry not in names:
+        raise SystemExit(f"dado em falta na wheel: {entry}")
+    print(f"dado presente: {entry}")
 PY
 
 echo "smoke_wheel OK: $VERSION, wheel $(basename "${WHEELS[0]}")"
