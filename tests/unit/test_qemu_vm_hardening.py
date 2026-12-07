@@ -265,6 +265,24 @@ def test_bundle_entrypoint_is_contained_and_file_entrypoint_is_rejected(tmp_path
         qemu._validate_vm_request(RunRequest(binary=binary, entrypoint="main"))
 
 
+def test_warm_9p_bundle_staging_enforces_configured_limits(tmp_path):
+    bundle = tmp_path / "app"
+    bundle.mkdir()
+    (bundle / "main.py").write_text("print('ok')", encoding="utf-8")
+    stage_root = tmp_path / "stage"
+    stage_root.mkdir()
+    settings = SimpleNamespace(max_bundle_bytes=1, max_bundle_files=10)
+
+    with pytest.raises(InvalidRequestError, match="limite atual"):
+        qemu._stage_9p_mounts(
+            RunRequest(binary=bundle, entrypoint="main.py"),
+            tmp_path / "work",
+            stage_root=stage_root,
+            settings=settings,
+        )
+    assert not (stage_root / "bundle" / "main.py").exists()
+
+
 def test_9p_python_and_bundle_argv_use_only_explicit_mounts(tmp_path):
     program = tmp_path / "main.py"
     program.write_text("print('dynamic')", encoding="utf-8")

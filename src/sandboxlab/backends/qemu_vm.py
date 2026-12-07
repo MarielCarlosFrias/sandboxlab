@@ -744,7 +744,10 @@ def _program_argv_for(req: RunRequest, use_9p: bool) -> tuple[list[str], str | N
 
 
 def _stage_9p_mounts(
-    req: RunRequest, workdir: Path, stage_root: Path | None = None
+    req: RunRequest,
+    workdir: Path,
+    stage_root: Path | None = None,
+    settings: Any = None,
 ) -> dict[str, Path]:
     """Create the sole per-run payload export without reading bytes into JSON."""
     from ..vm.protocol import ProtocolError, safe_member_name
@@ -806,6 +809,16 @@ def _stage_9p_mounts(
                     raise InvalidRequestError(
                         f"Bundles quentes não permitem symlinks: {Path(current) / name}"
                     )
+        from ..core.bundle import check_bundle_size
+
+        if settings is None:
+            check_bundle_size(req.binary)
+        else:
+            check_bundle_size(
+                req.binary,
+                max_bytes=settings.max_bundle_bytes,
+                max_files=settings.max_bundle_files,
+            )
         shutil.copytree(req.binary, bundle, symlinks=True, dirs_exist_ok=True)
         mounts["bundle"] = bundle
     return mounts
@@ -1055,6 +1068,7 @@ class QemuVmBackend:
                     req,
                     workdir,
                     stage_root=warm_lease.stage_root if warm_lease else None,
+                    settings=settings,
                 )
                 if use_9p
                 else None

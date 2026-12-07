@@ -184,6 +184,30 @@ def test_validation_rejects_input_symlink_for_file_and_bundle(fake_env, tmp_path
     assert external.stat().st_mode & 0o777 == 0o600
 
 
+def test_validation_rejects_input_name_collisions(fake_env, tmp_path):
+    _, prog = fake_env
+    first_dir = tmp_path / "first"
+    second_dir = tmp_path / "second"
+    first_dir.mkdir()
+    second_dir.mkdir()
+    first = first_dir / "same.dat"
+    second = second_dir / "same.dat"
+    first.write_text("first")
+    second.write_text("second")
+
+    with pytest.raises(InvalidRequestError, match="Nomes duplicados"):
+        engine.run(RunRequest(binary=prog, input_files=[first, second]))
+
+
+def test_validation_rejects_input_matching_program_name(fake_env, tmp_path):
+    _, prog = fake_env
+    collision = tmp_path / prog.name
+    collision.write_text("replace executable")
+
+    with pytest.raises(InvalidRequestError, match="Nomes duplicados"):
+        engine.run(RunRequest(binary=prog, input_files=[collision]))
+
+
 @pytest.mark.parametrize("kind", ["file", "bundle"])
 @pytest.mark.parametrize(
     ("field", "value"),

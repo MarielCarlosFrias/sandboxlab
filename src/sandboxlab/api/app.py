@@ -170,8 +170,15 @@ def get_or_create_token() -> str:
     return token
 
 
+def _token_matches(supplied: str | None, token: str) -> bool:
+    """Compare URL-safe API tokens without leaking malformed header errors."""
+    if not supplied or not supplied.isascii():
+        return False
+    return secrets.compare_digest(supplied, token)
+
+
 def _check_token(supplied: str | None, token: str) -> None:
-    if not supplied or not secrets.compare_digest(supplied, token):
+    if not _token_matches(supplied, token):
         raise HTTPException(status_code=401, detail="Token inválido.")
 
 
@@ -851,7 +858,7 @@ def create_app(
     async def ws_logs(ws: WebSocket, run_id: str) -> None:
         await ws.accept()
         supplied = ws.query_params.get("token") or ws.headers.get("x-api-token", "")
-        if not secrets.compare_digest(supplied or "", token):
+        if not _token_matches(supplied, token):
             await ws.close(code=4401)
             return
         import asyncio

@@ -58,6 +58,13 @@ def test_requires_token(client):
     assert client.post("/run", json={"binary": "/x"}).status_code == 401
 
 
+def test_non_ascii_api_token_is_rejected_not_internal_error(client):
+    # Header values are byte-oriented; malformed UTF-8 can become non-ASCII
+    # after Starlette decodes it as Latin-1. It must still be an auth failure.
+    response = client.get("/runs", headers={b"X-API-Token": b"\xe1\xe7"})
+    assert response.status_code == 401
+
+
 def test_run_returns_report(client):
     token = _auth(client)
     prog = api_app.token_path().parent / "prog.py"

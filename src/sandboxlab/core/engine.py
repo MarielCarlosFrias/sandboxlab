@@ -86,6 +86,9 @@ def _validate_request(req: RunRequest) -> None:
                     "ELF, script ou bundle Linux."
                 )
 
+    input_names: set[str] = set()
+    if not binary.is_dir():
+        input_names.add(binary.name.casefold())
     for f in req.input_files:
         p = Path(f)
         if p.is_symlink():
@@ -98,6 +101,15 @@ def _validate_request(req: RunRequest) -> None:
             raise InvalidRequestError(f"Ficheiro de entrada '{f}' não existe.") from exc
         if not p.is_file():
             raise InvalidRequestError(f"Ficheiro de entrada '{f}' não existe.")
+        # Inputs are staged by basename into a flat directory. On Windows the
+        # destination is case-insensitive, so reject case-folded collisions
+        # everywhere rather than allowing backend-dependent overwrites.
+        name = p.name.casefold()
+        if name in input_names:
+            raise InvalidRequestError(
+                f"Nomes duplicados entre o programa e ficheiros de entrada: '{p.name}'."
+            )
+        input_names.add(name)
 
     if req.memory_mb is not None and req.memory_mb < 16:
         raise InvalidRequestError("Memória mínima é 16 MB.")
