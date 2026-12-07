@@ -13,15 +13,23 @@ Inclui jobs, políticas, scheduler, subagentes, LLM, warm-pool e CI.
 
 ## Instalação
 
-Do PyPI (release pública):
+A partir do repositório (a publicação no PyPI está preparada no workflow
+de release, mas ainda não foi feita — quando sair, `pip install sandboxlab`
+passa a funcionar diretamente):
 
 ```bash
-pip install sandboxlab          # CLI núcleo
-pip install "sandboxlab[api]"   # + API REST local e consola Web /web
-pip install "sandboxlab[gui]"   # + GUI desktop (PySide6)
-pip install "sandboxlab[mcp]"   # + servidor MCP para agentes de IA
-pip install "sandboxlab[dev]"   # + pytest, ruff, build, twine
+git clone https://github.com/MarielCarlosFrias/sandboxlab.git
+cd sandboxlab
+python3 -m venv .venv
+.venv/bin/pip install .                    # CLI núcleo
+.venv/bin/pip install ".[api]"             # + API REST local e consola Web /web
+.venv/bin/pip install ".[gui]"             # + GUI desktop (PySide6)
+.venv/bin/pip install ".[mcp]"             # + servidor MCP para agentes de IA
+.venv/bin/pip install ".[dev]"             # + pytest, ruff, build, twine
 ```
+
+(Os extras são os mesmos que a futura instalação do PyPI usará:
+`sandboxlab[api]`, `sandboxlab[gui]`, `sandboxlab[mcp]`.)
 
 Requisitos de sistema para isolamento real em Linux: `bubblewrap`, `strace`,
 `libseccomp2`; para a microVM (nível 0): KVM, `qemu-system-x86`, `mtools`,

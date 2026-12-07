@@ -1,10 +1,11 @@
 # Checklist de publicação de uma release
 
-Este projeto publica no PyPI e em releases do repositório remoto. Neste
-momento o checkout local **não tem remote configurado** e nenhuma release foi
-publicada; os passos abaixo são o plano executável assim que existir remote.
+Este projeto publica no PyPI e em releases do repositório remoto.
+O repositório público é <https://github.com/MarielCarlosFrias/sandboxlab>
+(criado em 2026-12-07); falta apenas a configuração da conta no PyPI
+(Trusted Publishing) para a tag despoletar a publicação automática.
 
-## Estado atual (rehearsal local, 2026-12-01)
+## Estado atual (2026-12-07)
 
 Feito e verificado nesta máquina, sem remote público:
 
@@ -19,12 +20,23 @@ Feito e verificado nesta máquina, sem remote público:
   esse origin de rehearsal foi removido depois). Num remote real, o workflow
   release.yml corre no push da tag v*.
 
-Pendente e IMPOSSÍVEL nesta máquina (não há remote nem credenciais):
+Feito em 2026-12-07: repositório público criado em
+https://github.com/MarielCarlosFrias/sandboxlab (description + topics),
+`origin` configurado, `[project.urls]` com URLs reais, tag v0.1.0 movida
+para o HEAD atual (a anterior nunca foi publicada) e README com
+instalação a partir do repositório enquanto o PyPI não sai.
 
-- [ ] URL real do remote (GitHub ou equivalente) em "git remote add origin".
-- [ ] [project.urls] no pyproject.toml com esse URL.
-- [ ] Projeto criado no PyPI + Trusted Publishing (OIDC) ligado ao repositório.
-- [ ] git push origin master --tags → dispara CI e, na tag, a release/PyPI.
+Pendente (precisa da tua conta no PyPI — não é configurável daqui):
+
+- [x] URL real do remote configurada (`origin` → github.com/MarielCarlosFrias/sandboxlab).
+- [x] [project.urls] no pyproject.toml com as URLs reais do repositório.
+- [ ] Projeto criado no PyPI + Trusted Publishing (OIDC): em
+      https://pypi.org/manage/account/publishing/ regista um *pending
+      publisher* para este repositório, workflow `release.yml`,
+      environment `pypi`. Depois: `git push origin v0.1.0`.
+- [ ] `git push origin master` (feito na criação) e, após o Trusted
+      Publishing, `git push origin v0.1.0` → dispara CI e, na tag, a
+      release no GitHub + PyPI.
 
 ## 0. Pré-requisitos (uma vez)
 
