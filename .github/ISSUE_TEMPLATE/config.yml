@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Vulnerabilidade de segurança (privado)
-    url: https://example.invalid/REPLACE-ME
-    about: Substituir pelo canal real descrito em docs/SECURITY.md antes de publicar
+  - name: Security vulnerability (private)
+    url: https://github.com/MarielCarlosFrias/sandboxlab/security/advisories/new
+    about: Report privately via GitHub vulnerability reporting — see docs/SECURITY.md

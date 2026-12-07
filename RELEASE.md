@@ -1,71 +1,70 @@
-# Checklist de publicação de uma release
+# Release checklist
 
-Este projeto publica no PyPI e em releases do repositório remoto.
-O repositório público é <https://github.com/MarielCarlosFrias/sandboxlab>
-(criado em 2026-12-07); falta apenas a configuração da conta no PyPI
-(Trusted Publishing) para a tag despoletar a publicação automática.
+This project publishes to PyPI and to GitHub Releases. The public
+repository is <https://github.com/MarielCarlosFrias/sandboxlab>
+(created 2026-12-07); only the PyPI account configuration (Trusted
+Publishing) is missing before the tag can trigger automatic publication.
 
-## Estado atual (2026-12-07)
+## Current state (2026-12-08)
 
-Feito e verificado nesta máquina, sem remote público:
+Verified locally:
 
-- ./scripts/ci_local.sh verde (Ruff, format, **750 testes passados / 6 skips**,
-  wheel + sdist).
-- python -m build + twine check dist/* → PASSED.
-- Instalação real do wheel num venv limpo: --version, profiles, probe e run
-  real via bwrap OK.
-- sandboxlab vm selftest real: 12/12 OK.
-- Ramo feat/advanced-platform fundido no master e tag v0.1.0 criada.
-- Push de master + tag provado contra um origin bare local (plumbing OK;
-  esse origin de rehearsal foi removido depois). Num remote real, o workflow
-  release.yml corre no push da tag v*.
+- `./scripts/ci_local.sh` green (Ruff, format, **757 tests passed /
+  3 skipped** on the unit suite, core coverage 88%, wheel + sdist).
+- `python -m build` + `twine check dist/*` → PASSED.
+- Real wheel install in a clean venv: `--version`, `profiles`, `probe`,
+  and a real bwrap run OK; `bash scripts/smoke_wheel.sh dist` OK.
+- Real `sandboxlab vm selftest`: 12/12 OK.
+- `feat/advanced-platform` merged into `master`.
+- Public repository created with description and topics; `master`
+  pushed (CI workflows running on GitHub since 2026-12-07).
 
-Feito em 2026-12-07: repositório público criado em
-https://github.com/MarielCarlosFrias/sandboxlab (description + topics),
-`origin` configurado, `[project.urls]` com URLs reais, tag v0.1.0 movida
-para o HEAD atual (a anterior nunca foi publicada) e README com
-instalação a partir do repositório enquanto o PyPI não sai.
+Done on 2026-12-07:
 
-Pendente (precisa da tua conta no PyPI — não é configurável daqui):
+- [x] Remote URL configured (`origin` →
+      github.com/MarielCarlosFrias/sandboxlab).
+- [x] `[project.urls]` in `pyproject.toml` with the real repository URLs.
+- [x] Tag `v0.1.0` moved to the current HEAD (the earlier tag was never
+      published).
+- [x] README installs from the repository until PyPI publication lands.
 
-- [x] URL real do remote configurada (`origin` → github.com/MarielCarlosFrias/sandboxlab).
-- [x] [project.urls] no pyproject.toml com as URLs reais do repositório.
-- [ ] Projeto criado no PyPI + Trusted Publishing (OIDC): em
-      https://pypi.org/manage/account/publishing/ regista um *pending
-      publisher* para este repositório, workflow `release.yml`,
-      environment `pypi`. Depois: `git push origin v0.1.0`.
-- [ ] `git push origin master` (feito na criação) e, após o Trusted
-      Publishing, `git push origin v0.1.0` → dispara CI e, na tag, a
-      release no GitHub + PyPI.
+Pending (needs your PyPI account — not configurable from here):
 
-## 0. Pré-requisitos (uma vez)
+- [ ] Create the `sandboxlab` project on PyPI and configure a Trusted
+      Publishing *pending publisher* (OIDC) for this repository,
+      workflow `release.yml`, environment `pypi`:
+      https://pypi.org/manage/account/publishing/
+- [ ] Then: `git push origin v0.1.0` — the workflow publishes to PyPI
+      and creates the GitHub Release with wheel/sdist attached.
 
-1. Criar o repositório remoto (GitHub ou equivalente) e adicionar o remote:
+## 0. Prerequisites (once)
+
+1. Create the remote repository (GitHub or equivalent) and add the remote:
    `git remote add origin <url>`
-2. Adicionar `[project.urls]` ao `pyproject.toml` (Homepage, Documentation,
-   Bug Tracker, Changelog) apontando para o remote real. Não inventar URLs.
-3. No PyPI, registar o projeto e configurar **Trusted Publishing** (OIDC) para o
-   repositório e o workflow de release — sem guardar tokens em segredos.
-4. Proteger a branch principal com revisão obrigatória e CI verde obrigatório.
+2. Add `[project.urls]` to `pyproject.toml` (Homepage, Documentation,
+   Bug Tracker, Changelog) pointing at the real remote. Never invent URLs.
+3. On PyPI, register the project and configure **Trusted Publishing**
+   (OIDC) for the repository and the release workflow — no tokens in secrets.
+4. Protect the main branch with required review and green CI.
 
-## 1. Antes de etiquetar
+## 1. Before tagging
 
-- [ ] Versão em `src/sandboxlab/__init__.py` == `pyproject.toml` == entrada em
-  `CHANGELOG.md` (o teste `test_packaging.py` valida isto).
-- [ ] `CHANGELOG.md` atualizado na secção da nova versão; `## [Unreleased]` limpo.
-- [ ] `./scripts/ci_local.sh` verde (Ruff, format, testes, build).
-- [ ] CI remoto verde no ramo (Linux + Windows), incluindo jobs condicionais
-  de VM/minisign/Podman quando o runner os suportar.
-- [ ] `docs/PLATFORM_VALIDATION.md` atualizado: só marcar plataformas como
-  validadas se o CI remoto as executou de verdade.
+- [ ] Version in `src/sandboxlab/__init__.py` == `pyproject.toml` ==
+      entry in `CHANGELOG.md` (enforced by `test_packaging.py`).
+- [ ] `CHANGELOG.md` updated under the new version; `## [Unreleased]` clean.
+- [ ] `./scripts/ci_local.sh` green (Ruff, format, tests, build).
+- [ ] Remote CI green on the branch (Linux + Windows), including the
+      conditional VM/minisign/Podman jobs when the runner supports them.
+- [ ] `docs/PLATFORM_VALIDATION.md` updated: only mark platforms as
+      validated if remote CI actually ran them.
 
-## 2. Build e validação local do pacote
+## 2. Build and locally validate the package
 
 ```bash
 rm -rf dist build
 .venv/bin/python -m build --wheel --sdist
 .venv/bin/python -m twine check dist/*
-# instalação real num venv limpo:
+# real install in a clean venv:
 python3 -m venv /tmp/sandboxlab-release-check
 /tmp/sandboxlab-release-check/bin/pip install dist/*.whl
 /tmp/sandboxlab-release-check/bin/sandboxlab --version
@@ -73,29 +72,28 @@ python3 -m venv /tmp/sandboxlab-release-check
 /tmp/sandboxlab-release-check/bin/sandboxlab probe --json
 ```
 
-## 3. Etiquetar e publicar
+## 3. Tag and publish
 
 ```bash
 git tag -a v0.1.0 -m "SandboxLab 0.1.0"
-git push origin main --tags
+git push origin v0.1.0
 ```
 
-O workflow `.github/workflows/release.yml` corre no tag `v*`: compila,
-valida com twine, publica no PyPI via OIDC e cria a release no GitHub com o
-wheel e o sdist em anexo.
+The `.github/workflows/release.yml` workflow runs on the `v*` tag: it
+builds, validates with twine, publishes to PyPI via OIDC, and creates the
+GitHub Release with the wheel and sdist attached.
 
-## 4. Imagem da microVM
+## 4. microVM image
 
-Não há repositório público de imagens (por decisão de âmbito). Os
-utilizadores usam `sandboxlab vm install --from-local` ou importam uma
-imagem assinada com `sandboxlab vm install --from <dir>` +
-`sandboxlab vm verify`. Se no futuro houver distribuição de imagens, essa
-release deve publicar também `SHA256SUMS` + assinatura minisign e
-atualizar `docs/MINISIGN_ACCEPTANCE.md`.
+There is no public image repository (by scope decision). Users run
+`sandboxlab vm install --from-local` or import a signed image with
+`sandboxlab vm install --from <dir>` + `sandboxlab vm verify`. If images
+are ever distributed, that release must also publish `SHA256SUMS` plus the
+minisign signature and update `docs/MINISIGN_ACCEPTANCE.md`.
 
-## 5. Anúncio
+## 5. Announcement
 
-- Atualizar o README/PyPI se a instalação mudar.
-- Registar a release no CHANGELOG e, se aplicável, notas de migração.
-- Nunca anunciar validação de Windows/WSL/WHPX, CI remoto ou PyPI sem
-  evidência real desses sistemas.
+- Update the README/PyPI page if installation changed.
+- Record the release in the CHANGELOG and, if applicable, migration notes.
+- Never announce Windows/WSL/WHPX validation, remote CI, or PyPI
+  publication without real evidence from those systems.

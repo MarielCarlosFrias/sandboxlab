@@ -66,6 +66,6 @@ def test_release_checklist_covers_remote_pypi_and_honest_validation():
         "Trusted Publishing",
         "twine check dist/*",
         "vm install --from-local",
-        "evidência real desses sistemas",
+        "real evidence from those systems",
     ):
         assert needle in text

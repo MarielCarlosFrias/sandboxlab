@@ -1,57 +1,68 @@
-# Modelo de segurança do SandboxLab
+# SandboxLab security model
 
-## O que o SandboxLab protege (backend bwrap, nível 1)
+## What SandboxLab protects (bwrap backend, level 1)
 
-- **Sistema de ficheiros:** raiz montada só de leitura; escrita apenas numa
-  pasta temporária descartável. Nada persiste excepto o relatório.
-- **Rede:** desligada por omissão (`--unshare-net`); qualquer acesso exige um
-  perfil que o peça explicitamente.
-- **Processos:** namespace de PID próprio, limites por cgroup/rlimits, e
-  `--die-with-parent` garante que a árvore morre no fim.
-- **Capacidades:** `--cap-drop ALL` retira todas as capacidades Linux.
-- **Saída do programa:** tratada como não confiável — sanitizada, truncada e
-  marcada `untrusted: true` no relatório.
+- **Filesystem:** read-only root mount; writes only in a disposable temp
+  workdir. Nothing persists except the report.
+- **Network:** off by default (`--unshare-net`); any access must be
+  requested explicitly by a profile.
+- **Processes:** own PID namespace, limits via cgroups/rlimits, and
+  `--die-with-parent` ensures the tree dies at the end.
+- **Capabilities:** `--cap-drop ALL` removes all Linux capabilities.
+- **Program output:** treated as untrusted — sanitized, truncated, and
+  marked `untrusted: true` in the report.
 
-## Rede loopback e proxy-log
+## Loopback networking and proxy-log
 
-- `loopback` cria uma network namespace isolada, sem interfaces externas, com
-  `127.0.0.1` funcional. As capabilities temporárias do setup são removidas
-  antes do relay e do payload.
-- `proxy-log` usa um broker por execução, acessível apenas por um socket UNIX
-  explicitamente montado. O payload permanece sem interfaces externas; um relay
-  em loopback encaminha HTTP/CONNECT ao broker. Não há partilha da rede do host.
-- O broker aplica política de destino, limites e timeouts e regista destino,
-  porto, protocolo e bytes. DNS/UDP direto e ligações que ignoram o proxy não
-  têm rota externa. Aplicações que não respeitam o proxy não recebem esse
-  acesso alternativo.
+- `loopback` creates an isolated network namespace with no external
+  interfaces and a working `127.0.0.1`. Temporary setup capabilities are
+  removed before the relay and the payload start.
+- `proxy-log` uses a per-run broker reachable only through an explicitly
+  mounted Unix socket. The payload has no external interfaces; a loopback
+  relay forwards HTTP/CONNECT to the broker. The host network is never
+  shared.
+- The broker applies destination policy, limits and timeouts, and records
+  destination, port, protocol and bytes. Direct DNS/UDP and connections
+  that ignore the proxy have no external route. Applications that do not
+  honour the proxy simply do not get that access.
 
-## Falhar fechado
+## Fail closed
 
-Se a máquina não consegue garantir o nível exigido pelo perfil, o SandboxLab
-**recusa executar** (exit code 3). Nunca degrada em silêncio; quando um
-mecanismo mais fraco é usado por necessidade (ex.: rlimits em vez de
-cgroups), isso é registado em `monitors_unavailable` no relatório.
+If the machine cannot guarantee the level required by the profile,
+SandboxLab **refuses to execute** (exit code 3). It never degrades
+silently; when a weaker mechanism is used out of necessity (e.g. rlimits
+instead of cgroups), that is recorded in `monitors_unavailable` in the
+report.
 
-## O que o SandboxLab NÃO protege (sê honesto contigo)
+## What SandboxLab does NOT protect (be honest with yourself)
 
-1. **Exploits de kernel.** bwrap usa namespaces do kernel Linux; um exploit
-   no kernel pode escapar. Para malware desconhecido/hostil, usa um perfil
-   com `min_isolation_level = 0` (microVM, fase 9) ou uma VM completa.
-2. **Malware avançado** com técnicas anti-análise pode simplesmente não
-   mostrar comportamento malicioso dentro do sandbox. O relatório dá
-   **evidências e risco heurístico**, nunca um veredicto de «seguro».
-3. **Canais laterais de hardware** (Spectre/Meltdown e afins) não são
-   mitigados por sandboxes de processos.
-4. **Dados fora do sandbox acessíveis pela rede**, se usares um perfil com
-   rede ativa (o relatório avisa sempre que isso acontece).
-5. O nível 4 (pasta temporária + rlimits) **não é um sandbox** e só existe
-   atrás da flag `--allow-weak-isolation`.
+1. **Kernel exploits.** bwrap relies on Linux kernel namespaces; a kernel
+   exploit can escape. For unknown/hostile malware, use a profile with
+   `min_isolation_level = 0` (microVM) or a full VM.
+2. **Advanced malware** with anti-analysis techniques may simply not show
+   malicious behaviour inside the sandbox. The report provides
+   **evidence and heuristic risk**, never a "safe" verdict.
+3. **Hardware side channels** (Spectre/Meltdown and similar) are not
+   mitigated by process sandboxes.
+4. **Data reachable over the network**, if you use a profile with active
+   networking (the report always warns about this).
+5. Level 4 (temp dir + rlimits) **is not a sandbox** and only exists
+   behind `--allow-weak-isolation`.
 
-## Superfície do próprio SandboxLab
+## SandboxLab's own surface
 
-- Nunca corre nada como root (recusa se `euid == 0`).
-- Comandos construídos como listas, nunca `shell=True`.
-- Variáveis de ambiente do utilizador não entram no sandbox (lista branca).
-- Nomes de ficheiros e caminhos são sanitizados (sem `..`, sem symlinks
-  para fora).
-- O cache do probe e os relatórios ficam em `~/.local/share/sandboxlab/`.
+- Never runs as root (refuses when `euid == 0`).
+- Commands are built as lists, never `shell=True`.
+- User environment variables do not enter the sandbox (allowlist).
+- File names and paths are sanitized (no `..`, no symlinks to outside).
+- The probe cache and reports live in platform data dirs
+  (`~/.local/share/sandboxlab/` on Linux).
+
+## Reporting a vulnerability
+
+Please do not open a public issue. Use GitHub's private vulnerability
+reporting for this repository
+(**Security → Report a vulnerability**), or contact the maintainer
+privately. Include SandboxLab version, backend/profile used, and a minimal
+reproduction if you have one. Reports are acknowledged and fixed before
+public disclosure whenever possible.

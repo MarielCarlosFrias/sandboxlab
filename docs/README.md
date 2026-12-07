@@ -1,51 +1,56 @@
-# Documentação do SandboxLab
+# SandboxLab documentation
 
-Índice dos documentos em `docs/`.
+Index of the documents in `docs/`. The complete user guide
+([USAGE.md](USAGE.md)) is in European Portuguese; this index and the
+repository-level documents (README, CONTRIBUTING, RELEASE, SECURITY)
+are in English.
 
-## Começar
+## Getting started
 
-- [USAGE.md](USAGE.md) — onde e como usar: instalação, primeiros comandos, CLI,
-  GUI, consola Web, API, MCP, análise e quality gates, por plataforma.
-- [README.md](../README.md) — visão geral e exemplos rápidos.
+- [USAGE.md](USAGE.md) — where and how to use it: installation, first
+  commands, CLI, GUI, Web console, API, MCP, analysis and quality gates,
+  per platform. (In Portuguese.)
+- [README.md](../README.md) — overview and quick examples.
 
-## Segurança e contratos
+## Security and contracts
 
-- [SECURITY.md](SECURITY.md) — modelo de segurança: o que cada backend protege
-  e o que **não** protege; como reportar vulnerabilidades.
-- [REPORT_SCHEMA.md](REPORT_SCHEMA.md) — schema 1.0 do relatório JSON (contrato
-  estável consumido por humanos e agentes).
-- [ESPECIFICACAO.md](ESPECIFICACAO.md) — especificação técnica usada na
-  implementação.
-- [DECISIONS.md](DECISIONS.md) — decisões de implementação numeradas (D1, D2…).
+- [SECURITY.md](SECURITY.md) — security model: what each backend protects
+  and what it does **not**; how to report vulnerabilities.
+- [REPORT_SCHEMA.md](REPORT_SCHEMA.md) — report JSON schema 1.0 (stable
+  contract consumed by humans and agents).
+- [ESPECIFICACAO.md](ESPECIFICACAO.md) — the technical specification used
+  for the implementation. (In Portuguese.)
+- [DECISIONS.md](DECISIONS.md) — numbered implementation decisions
+  (D1, D2, …). (In Portuguese.)
 
-## Avançado
+## Advanced
 
-- [ADVANCED_CONTROL_PLANE.md](ADVANCED_CONTROL_PLANE.md) — jobs, políticas,
-  scheduler, goals, subagentes, LLM, consola e limites verificados.
-- [ROADMAP_ADVANCED.md](ROADMAP_ADVANCED.md) — marcos concluídos e pendentes,
-  com evidências.
-- [ANALYSIS.md](ANALYSIS.md) — comparação de duas execuções e quality gates
-  pós-execução (`runs compare` / `runs verify`).
-- [LLM_WORKER.md](LLM_WORKER.md) — adaptador LLM explícito (endpoint/modelo por
-  variáveis de ambiente; nenhum fornecedor implícito).
-- [VM_WARM_POOL_DESIGN.md](VM_WARM_POOL_DESIGN.md) — warm-pool de microVMs e
-  medições de boot frio/quente.
-- [MINIMAL_KERNEL.md](MINIMAL_KERNEL.md) — kernel minimalista da microVM e
-  medições.
+- [ADVANCED_CONTROL_PLANE.md](ADVANCED_CONTROL_PLANE.md) — jobs, policies,
+  scheduler, goals, subagents, LLM, console and verified limits.
+- [ROADMAP_ADVANCED.md](ROADMAP_ADVANCED.md) — completed and pending
+  milestones, with evidence.
+- [ANALYSIS.md](ANALYSIS.md) — comparing two executions and post-execution
+  quality gates (`runs compare` / `runs verify`).
+- [LLM_WORKER.md](LLM_WORKER.md) — explicit LLM adapter (endpoint/model via
+  environment variables; no implicit provider).
+- [VM_WARM_POOL_DESIGN.md](VM_WARM_POOL_DESIGN.md) — microVM warm pool and
+  cold/warm boot measurements.
+- [MINIMAL_KERNEL.md](MINIMAL_KERNEL.md) — minimal microVM kernel and
+  measurements.
 
-## Validação e CI
+## Validation and CI
 
-- [CI.md](CI.md) — pipeline CI reproduzível e como correr localmente.
-- [PLATFORM_VALIDATION.md](PLATFORM_VALIDATION.md) — matriz de validação por
-  plataforma; o que foi e não foi validado.
-- [PODMAN_ACCEPTANCE.md](PODMAN_ACCEPTANCE.md) — evidência real de Podman
-  rootless sem rede nem capabilities.
-- [MINISIGN_ACCEPTANCE.md](MINISIGN_ACCEPTANCE.md) — evidência real de
-  assinatura/verificação minisign das imagens da microVM.
+- [CI.md](CI.md) — reproducible CI pipeline and how to run it locally.
+- [PLATFORM_VALIDATION.md](PLATFORM_VALIDATION.md) — per-platform
+  validation matrix; what was and was not validated.
+- [PODMAN_ACCEPTANCE.md](PODMAN_ACCEPTANCE.md) — real rootless Podman
+  evidence (no network, no capabilities).
+- [MINISIGN_ACCEPTANCE.md](MINISIGN_ACCEPTANCE.md) — real minisign
+  signing/verification evidence for microVM images.
 
-## Processo interno
+## Internal process
 
-- [HANDOFF.md](HANDOFF.md) — estado do projeto para a próxima sessão/modelo.
-- [../CONTRIBUTING.md](../CONTRIBUTING.md) — como contribuir.
-- [../RELEASE.md](../RELEASE.md) — checklist de publicação de uma release.
-- [../CHANGELOG.md](../CHANGELOG.md) — histórico de versões.
+- [HANDOFF.md](HANDOFF.md) — project state for the next session/model.
+- [../CONTRIBUTING.md](../CONTRIBUTING.md) — how to contribute.
+- [../RELEASE.md](../RELEASE.md) — release publication checklist.
+- [../CHANGELOG.md](../CHANGELOG.md) — version history.

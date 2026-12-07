@@ -1,25 +1,26 @@
 name: Bug report
-description: Reportar um comportamento errado do SandboxLab
+description: Report a wrong behaviour of SandboxLab
 title: "[bug] "
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        Obrigado por reportar. Para bugs de **segurança/isolamento**, não
-        abras issue pública — segue `docs/SECURITY.md`.
+        Thanks for reporting. For **security/isolation** bugs, do not open a
+        public issue — follow `docs/SECURITY.md` (private reporting on
+        GitHub: Security → Report a vulnerability).
   - type: textarea
     id: what-happened
     attributes:
-      label: O que aconteceu?
-      description: Comportamento observado e esperado.
+      label: What happened?
+      description: Observed vs expected behaviour.
     validations:
       required: true
   - type: textarea
     id: repro
     attributes:
-      label: Passos para reproduzir
-      description: Comandos exatos, ficheiros de exemplo e saída.
+      label: Steps to reproduce
+      description: Exact commands, sample files and output.
       placeholder: |
         sandboxlab run ./prog --json
     validations:
@@ -27,19 +28,19 @@ body:
   - type: input
     id: version
     attributes:
-      label: Versão
-      placeholder: sandboxlab --version
+      label: Version
+      placeholder: output of `sandboxlab --version`
     validations:
       required: true
   - type: input
     id: os
     attributes:
-      label: Sistema operativo
-      placeholder: Linux (distro/kernel) ou Windows (edição/build)
+      label: Operating system
+      placeholder: Linux (distro/kernel) or Windows (edition/build)
     validations:
       required: true
   - type: textarea
     id: report
     attributes:
-      label: Relatório JSON (se existir)
-      description: Cola o report.json relevante; remove dados sensíveis.
+      label: JSON report (if any)
+      description: Paste the relevant report.json; remove sensitive data.

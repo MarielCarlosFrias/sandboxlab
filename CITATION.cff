@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+title: SandboxLab
+message: >-
+  If you use SandboxLab in research or teaching, please cite the
+  repository.
+abstract: >-
+  Lightweight disposable sandbox to run and analyse untrusted programs
+  (binaries, scripts, bundles, AI-generated code) with structured
+  evidence reports for humans and AI agents, via CLI, GUI, Web console,
+  REST API and MCP.
+repository-code: https://github.com/MarielCarlosFrias/sandboxlab.git
+url: https://github.com/MarielCarlosFrias/sandboxlab
+license: MIT
+version: 0.1.0
+date-released: 2026-12-07
+authors:
+  - name: SandboxLab contributors
+    alias: MarielCarlosFrias
+keywords:
+  - sandbox
+  - isolation
+  - bubblewrap
+  - microvm
+  - malware-analysis
+  - ai-agents
+  - mcp

@@ -30,4 +30,4 @@ def test_readme_no_longer_describes_features_as_future_phases():
     assert "docs/USAGE.md" in text
     assert "fase 7" not in text
     assert "fase 10" not in text
-    assert "12 verificações" in text
+    assert "12 checks" in text
