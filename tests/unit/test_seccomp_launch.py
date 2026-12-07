@@ -11,6 +11,34 @@ import pytest
 
 from sandboxlab.monitor import seccomp_launch
 
+
+def test_import_does_not_load_libseccomp():
+    """Importing the launcher on a host without libseccomp must not fail.
+
+    CI imports all test modules during collection, including on Windows.
+    Loading the library was moved to apply_filter() time.
+    """
+    import ctypes
+    import importlib.util
+
+    original = ctypes.CDLL
+
+    def fake_cdll(name, *args, **kwargs):
+        if "libseccomp" in str(name):
+            raise FileNotFoundError(name)
+        return original(name, *args, **kwargs)
+
+    ctypes.CDLL = fake_cdll
+    try:
+        path = Path(seccomp_launch.__file__)
+        spec = importlib.util.spec_from_file_location("seccomp_launch_nolib", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        assert hasattr(module, "apply_filter")
+    finally:
+        ctypes.CDLL = original
+
+
 pytestmark = pytest.mark.skipif(
     ctypes.util.find_library("seccomp") is None,
     reason="libseccomp indisponível",

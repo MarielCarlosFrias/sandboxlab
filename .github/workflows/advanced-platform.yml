@@ -52,6 +52,18 @@ jobs:
             echo 'KVM indisponível; testes VM não executados'
             exit 0
           fi
+          # GitHub runners often build virtio-vsock as a module that is not
+          # shipped with the runner kernel. Fail closed: report explicitly
+          # instead of trying an install that cannot work.
+          KERNEL_CONFIG="/lib/modules/$(uname -r)/config"
+          if [ -f "$KERNEL_CONFIG" ] && grep -q '^CONFIG_VIRTIO_VSOCKETS=y$' "$KERNEL_CONFIG"; then
+            echo 'virtio-vsock compilado no kernel; a instalar microVM'
+          elif find /lib/modules/$(uname -r) -name 'virtio_vsock.ko*' -print -quit | grep -q .; then
+            echo 'virtio-vsock disponível como módulo; a instalar microVM'
+          else
+            echo 'Kernel sem virtio-vsock (builtin ou módulo); microVM não validada neste runner'
+            exit 0
+          fi
           export SANDBOXLAB_VM_KERNEL=/boot/vmlinuz-$(uname -r)
           sandboxlab vm install --from-local
           sandboxlab vm selftest

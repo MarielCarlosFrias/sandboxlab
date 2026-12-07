@@ -17,6 +17,9 @@ PR_SET_NO_NEW_PRIVS = 38
 PR_GET_NO_NEW_PRIVS = 39
 PR_GET_SECCOMP = 21
 
+_LIB = None
+_LIBC = None
+
 REQUIRED_DENY = ("unshare", "mount", "bpf", "setns", "pivot_root")
 OPTIONAL_DENY = (
     "chroot",
@@ -46,31 +49,39 @@ OPTIONAL_DENY = (
     "request_key",
 )
 
-lib = ctypes.CDLL("libseccomp.so.2", use_errno=True)
-libc = ctypes.CDLL(None, use_errno=True)
-lib.seccomp_init.argtypes = [ctypes.c_uint32]
-lib.seccomp_init.restype = ctypes.c_void_p
-lib.seccomp_release.argtypes = [ctypes.c_void_p]
-lib.seccomp_release.restype = None
-lib.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
-lib.seccomp_syscall_resolve_name.restype = ctypes.c_int
-lib.seccomp_rule_add.argtypes = [
-    ctypes.c_void_p,
-    ctypes.c_uint32,
-    ctypes.c_int,
-    ctypes.c_uint,
-]
-lib.seccomp_rule_add.restype = ctypes.c_int
-lib.seccomp_load.argtypes = [ctypes.c_void_p]
-lib.seccomp_load.restype = ctypes.c_int
-libc.prctl.argtypes = [
-    ctypes.c_int,
-    ctypes.c_ulong,
-    ctypes.c_ulong,
-    ctypes.c_ulong,
-    ctypes.c_ulong,
-]
-libc.prctl.restype = ctypes.c_int
+
+def _load_libraries():
+    """Load libseccomp lazily so importing this module on Windows is safe.
+
+    The launcher is Linux-only and runs as a subprocess; importing it must
+    not fail test collection on hosts without libseccomp.so.2.
+    """
+    lib = ctypes.CDLL("libseccomp.so.2", use_errno=True)
+    libc = ctypes.CDLL(None, use_errno=True)
+    lib.seccomp_init.argtypes = [ctypes.c_uint32]
+    lib.seccomp_init.restype = ctypes.c_void_p
+    lib.seccomp_release.argtypes = [ctypes.c_void_p]
+    lib.seccomp_release.restype = None
+    lib.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+    lib.seccomp_syscall_resolve_name.restype = ctypes.c_int
+    lib.seccomp_rule_add.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_int,
+        ctypes.c_uint,
+    ]
+    lib.seccomp_rule_add.restype = ctypes.c_int
+    lib.seccomp_load.argtypes = [ctypes.c_void_p]
+    lib.seccomp_load.restype = ctypes.c_int
+    libc.prctl.argtypes = [
+        ctypes.c_int,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+    ]
+    libc.prctl.restype = ctypes.c_int
+    return lib, libc
 
 
 def _fail(message: str) -> None:
@@ -84,7 +95,7 @@ def _check(operation: str, result: int) -> None:
 
 
 def _prctl(option: int, value: int = 0) -> int:
-    result = libc.prctl(option, value, 0, 0, 0)
+    result = _LIBC.prctl(option, value, 0, 0, 0)
     if result < 0:
         error = ctypes.get_errno()
         _fail(f"prctl({option}): {os.strerror(error)}")
@@ -93,6 +104,9 @@ def _prctl(option: int, value: int = 0) -> int:
 
 def apply_filter() -> None:
     """Install the filter and prove NNP/filter mode before returning."""
+    global _LIB, _LIBC
+    _LIB, _LIBC = _load_libraries()
+    lib = _LIB
     context = lib.seccomp_init(SCMP_ACT_ALLOW)
     if not context:
         _fail("seccomp_init failed")
