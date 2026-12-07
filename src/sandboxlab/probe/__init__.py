@@ -29,12 +29,15 @@ def _fingerprint() -> str:
     uid/euid (root vs user), the bwrap binary and its mode (setuid or
     not!), no_new_privs, the kernel release and the machine.
     """
-    parts: list[str] = [
-        sys.platform,
-        os.uname().release,
-        os.uname().machine,
-        str(os.getuid()),
-        str(os.geteuid()),
+    parts: list[str] = [sys.platform]
+    # os.uname()/getuid() do not exist on Windows.
+    uname = getattr(os, "uname", None)
+    if uname is not None:
+        info = uname()
+        parts += [info.release, info.machine]
+    parts += [
+        str(getattr(os, "getuid", lambda: -1)()),
+        str(getattr(os, "geteuid", lambda: -1)()),
     ]
     # no_new_privs changes whether a setuid binary is really privileged.
     try:

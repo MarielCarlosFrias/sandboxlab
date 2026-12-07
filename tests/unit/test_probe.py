@@ -8,6 +8,15 @@ from sandboxlab import probe as probe_mod
 from sandboxlab.core.models import Capabilities
 
 
+def test_fingerprint_works_without_posix_os_calls(monkeypatch):
+    """Windows has no os.uname/getuid; the cache fingerprint must still work."""
+    monkeypatch.delattr(probe_mod.os, "uname", raising=False)
+    monkeypatch.delattr(probe_mod.os, "getuid", raising=False)
+    monkeypatch.delattr(probe_mod.os, "geteuid", raising=False)
+    value = probe_mod._fingerprint()
+    assert isinstance(value, str) and value
+
+
 def test_cache_roundtrip(tmp_path, monkeypatch):
     cache = tmp_path / "probe_cache.json"
     monkeypatch.setattr(probe_mod, "probe_cache_path", lambda: cache)
