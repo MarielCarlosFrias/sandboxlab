@@ -67,12 +67,12 @@ def test_clean_python_script_has_no_indicators(tmp_path):
     import hashlib
 
     script = tmp_path / "hello.py"
-    content = "print('ola mundo')\n"
-    script.write_text(content, encoding="utf-8")
+    content = b"print('ola mundo')\n"
+    script.write_bytes(content)  # exact bytes: write_text would CRLF on Windows
     result = analyze_file(script)
     assert result["kind"] == "python"
     # Regressão: os primeiros 64 bytes (lidos p/ detetar o tipo) contam no hash.
-    assert result["sha256"] == hashlib.sha256(content.encode()).hexdigest()
+    assert result["sha256"] == hashlib.sha256(content).hexdigest()
     assert result["indicators"] == []
     assert result["urls"] == []
 

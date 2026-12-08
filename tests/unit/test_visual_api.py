@@ -106,7 +106,9 @@ def test_jobs_accept_full_run_options(tmp_path):
     assert detail["request"]["detail"] == "full"
     assert detail["request"]["fields"] == ["result"]
     assert detail["request"]["interpreter"] == "/usr/bin/python3"
-    assert detail["request"]["fs_writable_paths"] == ["/tmp/work"]
+    from pathlib import Path
+
+    assert detail["request"]["fs_writable_paths"] == [str(Path("/tmp/work"))]
     assert detail["request"]["light"] is True
     bad = client.post(
         "/jobs", headers=headers, json={"binary": "/fake", "detail": "tudo"}
@@ -173,7 +175,7 @@ def test_mounted_job_logs_and_artifact_routes(tmp_path):
     )
     detail = client.get(f"/jobs/{job.id}", headers=headers)
     assert detail.status_code == 200
-    assert detail.json()["request"]["binary"] == "/fake/program"
+    assert detail.json()["request"]["binary"] == str(Path("/fake/program"))
     logs = client.get(f"/web/jobs/{job.id}/logs", headers=headers)
     assert logs.status_code == 200
     assert logs.json()["stdout"] == "visual stdout"

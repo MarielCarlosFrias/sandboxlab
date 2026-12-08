@@ -161,6 +161,7 @@ print("LOOPBACK_OK")
 
 
 @pytest.mark.needs_bwrap
+@pytest.mark.needs_net_admin
 def test_loopback_real_bind_connect_interfaces_and_capabilities(tmp_path):
     """Only local sockets are opened; this test never attempts external traffic."""
     private = bw._unprivileged_bwrap_copy(tmp_path)

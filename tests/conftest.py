@@ -138,6 +138,58 @@ def _vm_unavailable_reason() -> str | None:
     return None
 
 
+# Test modules that exercise POSIX-only internals (bwrap, AF_UNIX, gcc
+# guest probes, bash scripts, minisign). Windows CI runs its own scope:
+# Windows backends, core models/settings, API and packaging are covered.
+POSIX_ONLY_MODULES = {
+    "test_backend_safety.py",
+    "test_benchmark.py",
+    "test_bundle.py",
+    "test_bwrap_assembly.py",
+    "test_bwrap_command.py",
+    "test_ci_workflow.py",
+    "test_core_bundle.py",
+    "test_egress_broker.py",
+    "test_egress_runtime.py",
+    "test_engine.py",
+    "test_full_syscalls_bwrap.py",
+    "test_network_loopback.py",
+    "test_phase8.py",
+    "test_phase9.py",
+    "test_phase10.py",
+    "test_policy_files.py",
+    "test_proxy_log.py",
+    "test_qemu_vm_hardening.py",
+    "test_seccomp_launch.py",
+    "test_staging.py",
+    "test_streaming.py",
+    "test_syscall_trace.py",
+    "test_vm_build.py",
+    "test_vm_cli.py",
+    "test_vm_protocol.py",
+    "test_vm_remote.py",
+    "test_vm_selftest.py",
+    "test_vm_signing.py",
+}
+
+
+def _net_admin_usable() -> bool:
+    """Can this host configure a loopback interface inside a new netns?"""
+    if not bwrap_functional():
+        return False
+    try:
+        result = subprocess.run(
+            ["unshare", "-n", "sh", "-c", "ip link set lo up"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+        )
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def pytest_collection_modifyitems(config, items):
     """Auto-skip by capability: needs_bwrap / needs_vm (never silently):
     skipped counts are always reported (spec §8.4.3)."""
@@ -152,7 +204,27 @@ def pytest_collection_modifyitems(config, items):
         or (Path.home() / ".cache/sandboxlab/podman/root/usr/bin/podman").is_file()
     )
     windows_available = sys.platform.startswith("win")
+    net_admin_ok = (
+        _net_admin_usable()
+        if any("needs_net_admin" in item.keywords for item in items)
+        else True
+    )
     for item in items:
+        # On Windows these are covered by their Linux matrix counterparts.
+        if (
+            windows_available
+            and Path(str(item.fspath)).name in POSIX_ONLY_MODULES
+            and "needs_windows" not in item.keywords
+        ):
+            item.add_marker(
+                pytest.mark.skip(reason="módulo POSIX; não corre em Windows")
+            )
+        if "needs_net_admin" in item.keywords and not net_admin_ok:
+            item.add_marker(
+                pytest.mark.skip(
+                    reason="sem CAP_NET_ADMIN para configurar loopback neste host"
+                )
+            )
         if "needs_podman" in item.keywords and not podman_available:
             item.add_marker(
                 pytest.mark.skip(reason="Podman não instalado nesta máquina")

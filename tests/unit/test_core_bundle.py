@@ -238,6 +238,7 @@ def test_run_can_be_cancelled(tmp_path, monkeypatch):
 
 
 @pytest.mark.needs_bwrap
+@pytest.mark.needs_net_admin
 def test_bundle_runs_with_a_setuid_bwrap(tmp_path, monkeypatch):
     """A setuid bwrap refuses --overlay-src (the user's machine).
 

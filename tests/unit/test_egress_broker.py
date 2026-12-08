@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from sandboxlab.egress import EgressBroker, EgressPolicy
 
 
@@ -19,6 +21,7 @@ async def _close(writer):
         pass
 
 
+@pytest.mark.needs_net_admin
 def test_plain_http_is_forwarded_and_measured():
     async def scenario():
         seen = []

@@ -78,6 +78,7 @@ with socket.create_connection(("127.0.0.1", 18080), timeout=5) as proxy:
 
 
 @pytest.mark.needs_bwrap
+@pytest.mark.needs_net_admin
 def test_proxy_log_real_broker_report_and_no_direct_bypass(tmp_path, monkeypatch):
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -130,6 +131,7 @@ def test_proxy_log_real_broker_report_and_no_direct_bypass(tmp_path, monkeypatch
 
 
 @pytest.mark.needs_bwrap
+@pytest.mark.needs_net_admin
 def test_proxy_log_real_connect_tunnel(tmp_path, monkeypatch):
     import socket
 
