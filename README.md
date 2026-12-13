@@ -1,5 +1,7 @@
 # SandboxLab
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/marielcarlosfrias-sandboxlab-k6xf3q?v=57abfa5cd9a516e300c4c4d53359633a)](https://m8ven.ai/mcp/marielcarlosfrias-sandboxlab-k6xf3q?s=readme)
+
 ![CI](https://github.com/MarielCarlosFrias/sandboxlab/actions/workflows/advanced-platform.yml/badge.svg)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
