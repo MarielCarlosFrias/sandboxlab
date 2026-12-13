@@ -42,6 +42,8 @@ def _hints_from(annotations) -> dict[str, object]:
         data = dict(annotations)
     elif hasattr(annotations, "model_dump"):
         data = annotations.model_dump(by_alias=True, exclude_none=True)
+    elif isinstance(getattr(annotations, "hints", None), dict):
+        data = dict(annotations.hints)
     else:
         data = {
             alias: getattr(annotations, alias, getattr(annotations, snake, None))
@@ -67,6 +69,8 @@ def _list_with_fake_sdk(monkeypatch) -> dict[str, dict[str, object]]:
     class FakeAnnotations:
         def __init__(self, **hints) -> None:
             self.hints = hints
+            for key, value in hints.items():
+                setattr(self, key, value)
 
     class FakeMCP:
         def __init__(self, name: str) -> None:
