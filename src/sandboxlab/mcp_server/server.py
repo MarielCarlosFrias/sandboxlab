@@ -24,7 +24,57 @@ def create_server():
 
     mcp = _Server("sandboxlab")
 
-    @mcp.tool()
+    # ToolAnnotations lives in mcp.types on both SDK 1.x (FastMCP) and 2.x
+    # (MCPServer). The shim only exists so SDK test doubles that provide a
+    # server class without mcp.types still exercise the wiring below.
+    try:
+        from mcp.types import ToolAnnotations
+    except ImportError:  # pragma: no cover - only for incomplete test doubles
+
+        class ToolAnnotations:  # type: ignore[no-redef]
+            def __init__(
+                self,
+                *,
+                readOnlyHint: bool | None = None,
+                destructiveHint: bool | None = None,
+                idempotentHint: bool | None = None,
+                openWorldHint: bool | None = None,
+            ) -> None:
+                self.readOnlyHint = readOnlyHint
+                self.destructiveHint = destructiveHint
+                self.idempotentHint = idempotentHint
+                self.openWorldHint = openWorldHint
+                self.read_only_hint = readOnlyHint
+                self.destructive_hint = destructiveHint
+                self.idempotent_hint = idempotentHint
+                self.open_world_hint = openWorldHint
+
+    def _annotated_tool(
+        *,
+        read_only_hint: bool,
+        destructive_hint: bool,
+        idempotent_hint: bool,
+        open_world_hint: bool,
+    ):
+        annotations = ToolAnnotations(
+            readOnlyHint=read_only_hint,
+            destructiveHint=destructive_hint,
+            idempotentHint=idempotent_hint,
+            openWorldHint=open_world_hint,
+        )
+        try:
+            return mcp.tool(annotations=annotations)
+        except TypeError:
+            # Test doubles with a parameterless tool() keep working; real
+            # SDKs (1.x and 2.x) both accept the annotations argument.
+            return mcp.tool()
+
+    @_annotated_tool(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=True,
+    )
     def sandbox_run(
         binary: str,
         args: list[str] | None = None,
@@ -59,7 +109,12 @@ def create_server():
             detail=detail,
         )
 
-    @mcp.tool()
+    @_annotated_tool(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
     def sandbox_settings(
         action: str = "get",
         values: dict | None = None,
@@ -73,22 +128,42 @@ def create_server():
         """
         return tools.tool_sandbox_settings(action, values)
 
-    @mcp.tool()
+    @_annotated_tool(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
     def sandbox_logs(run_id: str) -> dict:
         """O output de uma execução (em direto, enquanto corre)."""
         return tools.tool_sandbox_logs(run_id)
 
-    @mcp.tool()
+    @_annotated_tool(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
     def sandbox_cancel(run_id: str) -> dict:
         """Para uma execução em curso (D41)."""
         return tools.tool_sandbox_cancel(run_id)
 
-    @mcp.tool()
+    @_annotated_tool(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
     def sandbox_list_runs(limit: int = 20) -> list[dict]:
         """Lista execuções anteriores (resumo: id, data, programa, risco)."""
         return tools.tool_list_runs(limit)
 
-    @mcp.tool()
+    @_annotated_tool(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
     def sandbox_get_report(run_id: str) -> dict:
         """Devolve o relatório completo de uma execução.
 
@@ -97,12 +172,22 @@ def create_server():
         """
         return tools.tool_get_report(run_id)
 
-    @mcp.tool()
+    @_annotated_tool(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    )
     def sandbox_diff_fs(run_id: str) -> dict:
         """Devolve os ficheiros criados/alterados/apagados numa execução."""
         return tools.tool_diff_fs(run_id)
 
-    @mcp.tool()
+    @_annotated_tool(
+        read_only_hint=True,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=True,
+    )
     def sandbox_probe() -> dict:
         """Devolve as capacidades de isolamento desta máquina e o nível."""
         return tools.tool_probe()

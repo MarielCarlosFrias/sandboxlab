@@ -10,15 +10,24 @@ import pytest
 from sandboxlab.mcp_server import server, tools
 
 
+class _FakeToolAnnotations:
+    def __init__(self, **hints) -> None:
+        self.hints = hints
+        for key, value in hints.items():
+            setattr(self, key, value)
+
+
 class _FakeMCP:
     def __init__(self, name: str) -> None:
         self.name = name
         self.registered: dict[str, object] = {}
+        self.annotations: dict[str, object] = {}
         self.run_called = False
 
-    def tool(self):
+    def tool(self, *args, annotations=None, **kwargs):
         def decorator(func):
             self.registered[func.__name__] = func
+            self.annotations[func.__name__] = annotations
             return func
 
         return decorator
@@ -33,9 +42,12 @@ def fake_sdk(monkeypatch):
     server_module = types.ModuleType("mcp.server")
     fastmcp_module = types.ModuleType("mcp.server.fastmcp")
     fastmcp_module.FastMCP = _FakeMCP
+    types_module = types.ModuleType("mcp.types")
+    types_module.ToolAnnotations = _FakeToolAnnotations
     monkeypatch.setitem(sys.modules, "mcp", mcp_module)
     monkeypatch.setitem(sys.modules, "mcp.server", server_module)
     monkeypatch.setitem(sys.modules, "mcp.server.fastmcp", fastmcp_module)
+    monkeypatch.setitem(sys.modules, "mcp.types", types_module)
     monkeypatch.setitem(sys.modules, "mcp.server.mcpserver", None)
     return fastmcp_module
 
